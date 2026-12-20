@@ -40,6 +40,9 @@
   .stats { display:grid; grid-template-columns:1fr 1fr; gap:4px 12px; }
   .stats div span { float:right; font-weight:600; }
   .warn { color:var(--amber); font-size:12px; }
+  #capCard label { display:block; margin:6px 0; }
+  #capCard input[type=email], #capCard input[type=password] { width:100%; margin-top:2px; }
+  #capCard label.inline { display:flex; }
   @media (max-width: 800px) {
     body { height:auto; min-height:100vh; }
     header { gap:6px 8px; padding:6px 8px; }
@@ -61,6 +64,7 @@
       <option value="BTCUSDT">Bitcoin (BTC/USD)</option>
       <option value="XAUUSDT">Gold (XAU/USD)</option>
       <option value="ETHUSDT">Ethereum (ETH/USD)</option>
+      <option value="US100">US Tech 100 (US100)</option>
     </select></label>
   <label>Timeframe
     <select id="tf">
@@ -76,19 +80,32 @@
   <label title="Only take signals in the direction of the bigger timeframe's trend"><input id="htfFilter" type="checkbox"> With big trend only</label>
   <button id="preset" title="Reset to the settings that tested best for this timeframe">↺ Tuned settings</button>
   <button id="alerts">🔔 Enable alerts</button>
+  <button id="capBtn" title="Use Capital.com's own prices (needs your own Capital.com API key)">🔌 Capital.com prices</button>
   <span id="status"><span class="dot" id="dot"></span><span id="statusText">Loading…</span></span>
 </header>
 <main>
   <div id="chartWrap"><div id="chart"></div><canvas id="overlay"></canvas><div id="loading">Loading prices…</div></div>
   <aside>
-    <div class="card warn" id="goldNote" style="display:none">⚠️ The gold market is closed right now (weekend, or the daily 1-hour break). The chart shows the last real candles; new ones appear when gold reopens.</div>
+    <div class="card" id="capCard" style="display:none">
+      <h2>Capital.com prices</h2>
+      <div class="small">Shows Capital.com's own candles (the same prices as your Capital.com chart) instead of Binance. Needed for US Tech 100.<br>
+        <b>Make the key yourself on your DEMO account:</b> Capital.com → Settings → API integrations → Generate new key (2-step login must be on). Set a key password there.<br>
+        The key is kept only on this device and sent only to Capital.com. Chart Studio only <b>reads prices</b> — it never trades.</div>
+      <label>Capital.com login email <input id="capId" type="email" autocomplete="off"></label>
+      <label>API key <input id="capKey" type="password" autocomplete="off"></label>
+      <label>API key password <input id="capPw" type="password" autocomplete="new-password"></label>
+      <label class="inline"><input id="capRemember" type="checkbox" checked> Remember on this device</label>
+      <div><button id="capConnect">Connect</button> <button id="capDisconnect">Disconnect</button></div>
+      <div id="capMsg" class="small" style="margin-top:6px"></div>
+    </div>
+    <div class="card warn" id="goldNote" style="display:none">⚠️ This market is closed right now (weekend, or the daily break). The chart shows the last real candles; new ones appear when it reopens.</div>
     <div class="card" id="ideaCard"><h2>Trade idea</h2><div id="idea">Loading…</div></div>
     <div class="card"><h2>Structure</h2><div id="structure"></div></div>
     <div class="card"><h2>Backtest (same rules, this history)</h2><div id="tuneNote" class="small"></div><div id="bt"></div></div>
     <div class="card"><h2>Recent signals</h2><div id="trades"></div></div>
     <div class="card small">
-      Read-only analysis tool — it never places trades. Prices come from Binance spot and differ a little from Capital.com.
-      Gold comes from Binance's XAU/USD gold contract, which tracks spot gold to within a few dollars of Capital.com; use the SL/TP distances if prices differ slightly.
+      Read-only analysis tool — it never places trades. Without a Capital.com key, prices come from Binance (gold from its XAU/USD contract) and differ a little from Capital.com — use the SL/TP distances.
+      With a Capital.com key connected, candles are Capital.com's own (bid prices, like its chart).
       A backtest shows how these rules did on past data; it does not promise future results. Not financial advice.
     </div>
   </aside>
@@ -112,6 +129,7 @@ const MARKETS = {
   BTCUSDT:  { spread: 50,  dp: 0 },
   XAUUSDT:  { spread: 0.6, dp: 2, futures: true },
   ETHUSDT:  { spread: 3,   dp: 2 },
+  US100:    { spread: 1.8, dp: 1, capitalOnly: true },
 };
 const HISTORY = { '5m': 3000, '15m': 3000, '1h': 3000, '4h': 2000 };
 const HTF = { '5m': '1h', '15m': '4h', '1h': '4h', '4h': '1d' };
@@ -148,7 +166,9 @@ function applyPreset() {
   const p = ($('sym').value === 'XAUUSDT' ? TUNED_GOLD : TUNED)[$('tf').value];
   $('swing').value = p.swingLen; $('impulse').value = p.impulse; $('rr').value = p.rr;
   $('useZones').checked = p.useZones; $('useBreakout').checked = p.useBreakout; $('htfFilter').checked = p.htfFilter; $('useChoch').checked = false;
-  $('tuneNote').textContent = p.note;
+  $('tuneNote').textContent = $('sym').value === 'US100'
+    ? 'US Tech 100: not tuned yet — it uses the Bitcoin/Ethereum settings. Judge it by the backtest below and practise on demo first.'
+    : p.note;
 }
 const fmt = p => p == null ? '—' : p.toLocaleString('en-US', { minimumFractionDigits: MARKETS[S.sym].dp, maximumFractionDigits: MARKETS[S.sym].dp });
 const tstr = t => { const d = new Date((t - TZ) * 1000); return d.toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }); };
@@ -158,8 +178,9 @@ const tstr = t => { const d = new Date((t - TZ) * 1000); return d.toLocaleString
 // The Binance gold contract keeps ticking through those hours, so its candles from then are dropped
 // to match what brokers show. A candle counts by the time it STARTS. Times are ms since epoch.
 const nyParts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: 'numeric', hourCycle: 'h23' });
+// US Tech 100 keeps the same weekly hours and daily break (US index futures hours).
 function marketClosedAt(sym, ms) {
-  if (sym !== 'XAUUSDT') return false;
+  if (sym !== 'XAUUSDT' && sym !== 'US100') return false;
   const p = Object.fromEntries(nyParts.formatToParts(new Date(ms)).map(x => [x.type, x.value]));
   const h = +p.hour, d = p.weekday;
   if (d === 'Sat') return true;
@@ -168,7 +189,54 @@ function marketClosedAt(sym, ms) {
   return h === 17;   // daily break
 }
 
+// ---------- Capital.com (optional; the user's own API key, read-only use) ----------
+// Docs: open-api.capital.com. Session = POST /session -> CST + X-SECURITY-TOKEN headers (valid while used; 10 min idle).
+const CAP = { base: 'https://demo-api-capital.backend-capital.com/api/v1', stream: 'wss://api-streaming-capital.backend-capital.com/connect', on: false, cst: null, sec: null };
+const CAP_EPIC = { BTCUSDT: 'BTCUSD', XAUUSDT: 'GOLD', ETHUSDT: 'ETHUSD', US100: 'US100' };
+const CAP_RES = { '5m': 'MINUTE_5', '15m': 'MINUTE_15', '1h': 'HOUR', '4h': 'HOUR_4', '1d': 'DAY' };
+function capCreds() {
+  try { return JSON.parse(localStorage.getItem('capCreds') || sessionStorage.getItem('capCreds') || 'null'); } catch (e) { return null; }
+}
+async function capLogin(c) {
+  const r = await fetch(CAP.base + '/session', { method: 'POST', headers: { 'X-CAP-API-KEY': c.key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ identifier: c.id, password: c.pw, encryptedPassword: false }) });
+  if (!r.ok) { let code = ''; try { code = (await r.json()).errorCode || ''; } catch (e) {} throw new Error(`Capital.com login failed (${r.status}${code ? ' ' + code : ''})`); }
+  CAP.cst = r.headers.get('CST'); CAP.sec = r.headers.get('X-SECURITY-TOKEN'); CAP.on = true;
+}
+async function capGet(path, retry = true) {
+  const r = await fetch(CAP.base + path, { headers: { CST: CAP.cst, 'X-SECURITY-TOKEN': CAP.sec } });
+  if (r.status === 401 && retry && capCreds()) { await capLogin(capCreds()); return capGet(path, false); }   // session timed out
+  if (!r.ok) { let code = ''; try { code = (await r.json()).errorCode || ''; } catch (e) {} throw new Error(`Capital.com returned ${r.status}${code ? ' ' + code : ''}`); }
+  return r.json();
+}
+const capTime = ms => new Date(ms).toISOString().slice(0, 19);   // Capital.com wants YYYY-MM-DDTHH:MM:SS (UTC)
+const px = (p, k) => p[k].bid != null ? p[k].bid : p[k].ask;      // bid prices, like Capital.com's chart
+async function fetchCapital(sym, tf, total) {
+  const epic = CAP_EPIC[sym], res = CAP_RES[tf], sec = PA.TF_SECONDS[tf];
+  const seen = new Map(); let to = null;
+  for (let page = 0; page < 8 && seen.size < total; page++) {
+    let q = `/prices/${epic}?resolution=${res}&max=1000`;
+    if (to) q += `&from=${capTime(to - 1000 * sec * 1000)}&to=${capTime(to)}`;
+    let d;
+    try { d = await capGet(q); } catch (e) { if (page === 0) throw e; break; }   // older history is a bonus
+    const rows = d.prices || [];
+    if (!rows.length) break;
+    const now = Date.now();
+    let first = Infinity;
+    for (const p of rows) {
+      const ms = Date.parse(p.snapshotTimeUTC + 'Z');
+      first = Math.min(first, ms);
+      seen.set(ms, { t: ms / 1000 + TZ, o: px(p, 'openPrice'), h: px(p, 'highPrice'), l: px(p, 'lowPrice'), c: px(p, 'closePrice'), v: p.lastTradedVolume || 0, closed: ms + sec * 1000 <= now });
+    }
+    to = first - 1000;
+  }
+  return [...seen.values()].sort((a, b) => a.t - b.t).slice(-total);
+}
+const useCapital = sym => CAP.on && !!CAP_EPIC[sym];
+
 async function fetchKlines(sym, tf, total) {
+  if (useCapital(sym)) return fetchCapital(sym, tf, total);
+  if (MARKETS[sym].capitalOnly) throw new Error('US Tech 100 needs Capital.com prices. Tap "🔌 Capital.com prices" and connect your demo API key.');
   let out = [], end;
   while (out.length < total) {
     const lim = Math.min(1000, total - out.length);
@@ -414,10 +482,12 @@ function setStatus(text, live) { $('statusText').textContent = text; $('dot').cl
 async function load() {
   S.sym = $('sym').value; S.tf = $('tf').value;
   if (S.ws) { S.ws.onclose = null; S.ws.close(); S.ws = null; }
+  clearInterval(S.capPing);
   const token = S.loadToken = (S.loadToken || 0) + 1;   // a newer load (quick market switch) wins
   setStatus('Loading history…', false);
   // clear the old market at once so nothing stale is drawn while the new one loads
   S.res = null; S.bars = []; series.setData([]); series.setMarkers([]); setIdeaLines(null);
+  $('loading').textContent = useCapital(S.sym) ? 'Loading Capital.com prices…' : 'Loading prices…';
   $('loading').style.display = 'flex';
   $('idea').innerHTML = '<div class="small">Loading ' + $('sym').selectedOptions[0].text + '…</div>';
   series.applyOptions({ priceFormat: { type: 'price', precision: MARKETS[S.sym].dp || 2, minMove: MARKETS[S.sym].dp ? 0.01 : 1 } });
@@ -433,9 +503,9 @@ async function load() {
     connectWS();
   } catch (e) {
     if (token !== S.loadToken) return;
-    $('loading').textContent = 'Could not load prices. Check your connection, then reload the page.';
+    $('loading').textContent = e.message.startsWith('US Tech') ? e.message : 'Could not load prices. Check your connection, then reload the page.';
     setStatus('Could not load data: ' + e.message, false);
-    $('idea').innerHTML = '<div class="warn">Could not reach Binance. Check the internet connection and reload.</div>';
+    $('idea').innerHTML = `<div class="warn">${e.message.startsWith('US Tech') ? e.message : `Could not reach ${useCapital(S.sym) ? 'Capital.com' : 'Binance'} (${e.message}). Check the internet connection and reload.`}</div>`;
   }
 }
 
@@ -453,7 +523,40 @@ async function loadHtf() {
   } catch (e) { S.htfChanged = false; }
 }
 
+// Capital.com live candles. The stream only says when a candle starts, so a candle counts as closed
+// when the next one begins (quiet markets are caught by the 20-second missed-candle check).
+function connectCapWS() {
+  const ws = new WebSocket(CAP.stream);
+  S.ws = ws;
+  const send = (destination, payload) => ws.send(JSON.stringify({ destination, correlationId: String(Date.now()), cst: CAP.cst, securityToken: CAP.sec, payload }));
+  ws.onopen = () => {
+    send('OHLCMarketData.subscribe', { epics: [CAP_EPIC[S.sym]], resolutions: [CAP_RES[S.tf]], type: 'classic' });
+    setStatus('Live · Capital.com', true);
+    clearInterval(S.capPing);
+    S.capPing = setInterval(() => { try { send('ping'); } catch (e) {} capGet('/ping').catch(() => {}); }, 5 * 60e3);   // keep the session alive
+  };
+  ws.onmessage = e => {
+    let m; try { m = JSON.parse(e.data); } catch (err) { return; }
+    if (m.destination === 'OHLCMarketData.subscribe' && m.status && m.status !== 'OK') { setStatus('Capital.com stream refused — reloading…', false); return; }
+    if (m.destination !== 'ohlc.event' || !m.payload) return;
+    const p = m.payload;
+    if (p.priceType && p.priceType !== 'bid') return;
+    if (p.epic && p.epic !== CAP_EPIC[S.sym]) return;
+    const bar = { t: p.t / 1000 + TZ, o: +p.o, h: +p.h, l: +p.l, c: +p.c, v: 0, closed: false };
+    const bars = S.bars, last = bars[bars.length - 1];
+    let closedOne = false;
+    if (last && last.t === bar.t) bars[bars.length - 1] = bar;
+    else if (!last || bar.t > last.t) { if (last && !last.closed) { last.closed = true; closedOne = true; } bars.push(bar); }
+    else return;
+    series.update({ time: bar.t, open: bar.o, high: bar.h, low: bar.l, close: bar.c });
+    setStatus(`Live · Capital.com · ${fmt(bar.c)} · ${new Date().toLocaleTimeString('en-GB')}`, true);
+    if (closedOne) recompute();
+  };
+  ws.onclose = () => { clearInterval(S.capPing); setStatus('Reconnecting…', false); setTimeout(() => { if (S.ws === ws) load(); }, 3000); };
+}
+
 function connectWS() {
+  if (useCapital(S.sym)) return connectCapWS();
   const wsBase = MARKETS[S.sym].futures ? 'wss://fstream.binance.com/ws' : 'wss://stream.binance.com:9443/ws';
   const ws = new WebSocket(`${wsBase}/${S.sym.toLowerCase()}@kline_${S.tf}`);
   S.ws = ws;
@@ -497,7 +600,7 @@ window.addEventListener('pageshow', refreshIfStale);
 setInterval(refreshIfStale, 20000);
 // Auto-update: browsers keep an old copy of this page for a while. version.txt is checked without cache;
 // if a newer version is online, the page reloads itself with a fresh URL so the new copy is fetched.
-const APP_VERSION = '2026-12-21b';
+const APP_VERSION = '2026-12-21c';
 async function checkVersion() {
   try {
     const r = await fetch('version.txt?' + Date.now(), { cache: 'no-store' });
@@ -512,10 +615,47 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 $('tf').onchange = () => { applyPreset(); load(); };
 $('preset').onclick = () => { applyPreset(); recompute(); };
 for (const id of ['swing', 'impulse', 'rr', 'spread', 'useBreakout', 'useZones', 'htfFilter', 'useChoch']) $(id).onchange = () => { $('tuneNote').textContent = 'Custom settings (not the tuned ones).'; recompute(); };
+// Capital.com connect box
+function updateCapUI() {
+  $('capBtn').textContent = CAP.on ? '🟢 Capital.com prices' : '🔌 Capital.com prices';
+  $('capDisconnect').style.display = CAP.on || capCreds() ? '' : 'none';
+}
+$('capBtn').onclick = () => { $('capCard').style.display = $('capCard').style.display === 'none' ? 'block' : 'none'; };
+$('capConnect').onclick = async () => {
+  const c = { id: $('capId').value.trim(), key: $('capKey').value.trim(), pw: $('capPw').value };
+  if (!c.id || !c.key || !c.pw) { $('capMsg').textContent = 'Fill in all three boxes.'; return; }
+  $('capMsg').textContent = 'Connecting…';
+  try {
+    await capLogin(c);
+    localStorage.removeItem('capCreds'); sessionStorage.removeItem('capCreds');
+    ($('capRemember').checked ? localStorage : sessionStorage).setItem('capCreds', JSON.stringify(c));
+    $('capKey').value = ''; $('capPw').value = '';
+    $('capMsg').textContent = '✅ Connected — candles now come from Capital.com.';
+    updateCapUI(); load();
+  } catch (e) {
+    CAP.on = false; updateCapUI();
+    $('capMsg').textContent = e.message + '. Check the email, the API key and the key password (not your login password), and that the key was made on the DEMO account.';
+  }
+};
+$('capDisconnect').onclick = () => {
+  localStorage.removeItem('capCreds'); sessionStorage.removeItem('capCreds');
+  CAP.on = false; CAP.cst = CAP.sec = null;
+  $('capMsg').textContent = 'Disconnected and key removed from this device — back to Binance prices.';
+  updateCapUI(); load();
+};
+
 $('spread').value = MARKETS[S.sym].spread;
 $('tf').value = '15m';
 applyPreset();
-load();
+(async () => {
+  const c = capCreds();
+  if (c) {
+    try { await capLogin(c); }
+    catch (e) { $('capMsg').textContent = e.message + ' — using Binance prices for now.'; $('capCard').style.display = 'block'; }
+  }
+  updateCapUI();
+  load();
+})();
 </script>
 </body>
 </html>
