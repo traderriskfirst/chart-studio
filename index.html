@@ -81,7 +81,7 @@
 <main>
   <div id="chartWrap"><div id="chart"></div><canvas id="overlay"></canvas><div id="loading">Loading prices…</div></div>
   <aside>
-    <div class="card warn" id="goldNote" style="display:none">⚠️ Gold (XAU/USD) is closed for the weekend. The feed still ticks a little, but candles are thin and signals aren't meaningful until gold reopens (about Mon 03:00 UAE time).</div>
+    <div class="card warn" id="goldNote" style="display:none">⚠️ The gold market is closed right now (weekend, or the daily 1-hour break). The chart shows the last real candles; new ones appear when gold reopens.</div>
     <div class="card" id="ideaCard"><h2>Trade idea</h2><div id="idea">Loading…</div></div>
     <div class="card"><h2>Structure</h2><div id="structure"></div></div>
     <div class="card"><h2>Backtest (same rules, this history)</h2><div id="tuneNote" class="small"></div><div id="bt"></div></div>
@@ -132,18 +132,23 @@ function opts() {
     useChoch: $('useChoch').checked,
   };
 }
+// Gold behaves differently, so it has its own settings: tuned with tuning/gold-tune.js on the Binance
+// XAU/USD contract, trading hours only, spread 0.6; chosen on the older 60%, checked on the newer 40%.
+const TUNED_GOLD = {
+  '5m':  { swingLen: 3, impulse: 1.8, rr: 2, useZones: true, useBreakout: true, htfFilter: false,
+           note: 'Gold 5m tuned: small edge (PF 1.18 on both older and newer data) but only 19 days of history. Least reliable — prefer 15m or 1h.' },
+  '15m': { swingLen: 3, impulse: 1, rr: 1, useZones: true, useBreakout: true, htfFilter: true,
+           note: 'Gold 15m tuned: PF 1.23, 57% win rate over 60 days (PF 1.18 older, 1.35 newer). About 1 signal a day; only trades with the 4h trend.' },
+  '1h':  { swingLen: 5, impulse: 1.3, rr: 2, useZones: false, useBreakout: true, htfFilter: false,
+           note: 'Gold 1h tuned (best for gold): PF 1.55 over 8 months (PF 1.47 older, 1.68 newer), 44% win rate at 2R. About 1 signal a week.' },
+  '4h':  { swingLen: 2, impulse: 1.3, rr: 1, useZones: false, useBreakout: true, htfFilter: true,
+           note: 'Gold 4h tuned: PF 1.68, 63% win rate over a year (PF 1.78 older, 1.97 newer), but only ~2 signals a month.' },
+};
 function applyPreset() {
-  const p = TUNED[$('tf').value];
+  const p = ($('sym').value === 'XAUUSDT' ? TUNED_GOLD : TUNED)[$('tf').value];
   $('swing').value = p.swingLen; $('impulse').value = p.impulse; $('rr').value = p.rr;
   $('useZones').checked = p.useZones; $('useBreakout').checked = p.useBreakout; $('htfFilter').checked = p.htfFilter; $('useChoch').checked = false;
-  // Gold was checked separately (Binance XAU/USD contract, same tuned rules, spread 0.6).
-  const GOLD = {
-    '5m':  'Gold 5m: lost money (PF 0.65 over 10 days). Use 1h or 4h for gold.',
-    '15m': 'Gold 15m: lost money overall (PF 0.84 over 31 days; 0 wins in the newest part). Use 1h or 4h for gold.',
-    '1h':  'Gold 1h: made money (PF 2.03, 69% win rate over 125 days, old and new data), but only 16 trades — about 1 every week.',
-    '4h':  'Gold 4h: made money (PF 1.87 over a year, 43 trades; PF 1.23 older, 2.78 newer). Most reliable for gold, about 1 signal a week.',
-  };
-  $('tuneNote').textContent = $('sym').value === 'XAUUSDT' ? GOLD[$('tf').value] : p.note;
+  $('tuneNote').textContent = p.note;
 }
 const fmt = p => p == null ? '—' : p.toLocaleString('en-US', { minimumFractionDigits: MARKETS[S.sym].dp, maximumFractionDigits: MARKETS[S.sym].dp });
 const tstr = t => { const d = new Date((t - TZ) * 1000); return d.toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }); };
@@ -295,6 +300,7 @@ function renderPanel() {
       <div class="small">${open.reason} · signal at ${tstr(open.t)} · now ${fmt(last.c)}</div>`;
     if (S.htfTrend && S.htfTrend !== d) html += `<div class="warn">⚠️ Against the ${HTF[S.tf]} trend — smaller size or skip.</div>`;
     if (b.length - 1 > open.i) html += `<div class="small">Still running — neither SL nor TP1 has been hit yet.</div>`;
+    if (marketClosedAt(S.sym, Date.now())) html += `<div class="warn">Market is closed — this setup is from the last session. At the reopen, only take it if price is still near the entry.</div>`;
   } else {
     html += `<div class="big wait">⏳ WAIT</div><div class="small">No setup on the last closed candle (${tstr(last.t)}). Price ${fmt(last.c)}.</div>`;
     if (lastOutcome) html += `<div class="small">${lastOutcome}</div>`;
@@ -303,20 +309,35 @@ function renderPanel() {
       html += `<div class="small">Trend flipped ${lb.dir === 1 ? 'UP' : 'DOWN'} at ${tstr(b[lb.i].t)} (CHoCH through ${fmt(lb.level)}). The first break against a trend is not traded — the backtest showed those lose more often. Wait for the next ${lb.dir === 1 ? 'buy' : 'sell'} setup below.</div>`;
     if (res.lastH && res.lastL && !res.lastH.broken && !res.lastL.broken && last.c < res.lastH.p && last.c > res.lastL.p)
       html += `<div class="small">Price is moving inside the range ${fmt(res.lastL.p)}–${fmt(res.lastH.p)}. Drops or pops inside this range are not signals; a candle has to CLOSE outside it.</div>`;
-    html += '<ul class="plan">';
-    if (res.trend >= 0 && below) {
+    // List ONLY what the active rules would really signal, so the plan never promises a trade that can't fire.
+    const htfOk = dir => !o.htfFilter || !S.htfTrend || S.htfTrend === dir;   // "With big trend only"
+    const items = [];
+    if (o.useZones && res.trend === 1 && below && htfOk(1)) {
       const sl = below.bot - 0.2 * A, e = below.top, r = e - sl;
-      html += `<li class="buy">BUY if a candle dips into demand <b>${fmt(below.bot)}–${fmt(below.top)}</b> and closes bullish → entry ≈ ${fmt(e)}, SL ${fmt(sl)}, TP ${fmt(e + o.rr * r)}</li>`;
+      items.push(`<li class="buy">BUY if a candle dips into demand <b>${fmt(below.bot)}–${fmt(below.top)}</b> and closes bullish → entry ≈ ${fmt(e)}, SL ${fmt(sl)}, TP ${fmt(e + o.rr * r)}</li>`);
     }
-    if (res.lastH && !res.lastH.broken)
-      html += `<li class="buy">BUY breakout if a candle <b>closes above ${fmt(res.lastH.p)}</b> (last swing high)${res.trend === 1 ? '' : ' — would be a CHoCH, trend change'}</li>`;
-    if (res.trend <= 0 && above) {
+    if (res.lastH && !res.lastH.broken) {
+      const cont = res.trend === 1;
+      if ((cont ? o.useBreakout : o.useChoch) && htfOk(1))
+        items.push(`<li class="buy">BUY ${cont ? 'breakout' : 'reversal'} if a candle <b>closes above ${fmt(res.lastH.p)}</b> (last swing high)</li>`);
+      else if (!cont)
+        items.push(`<li class="small">Trend would flip UP on a close above <b>${fmt(res.lastH.p)}</b> — no trade on that first break; a buy setup can follow.</li>`);
+    }
+    if (o.useZones && res.trend === -1 && above && htfOk(-1)) {
       const sl = above.top + 0.2 * A, e = above.bot, r = sl - e;
-      html += `<li class="sell">SELL if a candle pokes into supply <b>${fmt(above.bot)}–${fmt(above.top)}</b> and closes bearish → entry ≈ ${fmt(e)}, SL ${fmt(sl)}, TP ${fmt(e - o.rr * r)}</li>`;
+      items.push(`<li class="sell">SELL if a candle pokes into supply <b>${fmt(above.bot)}–${fmt(above.top)}</b> and closes bearish → entry ≈ ${fmt(e)}, SL ${fmt(sl)}, TP ${fmt(e - o.rr * r)}</li>`);
     }
-    if (res.lastL && !res.lastL.broken)
-      html += `<li class="sell">SELL breakdown if a candle <b>closes below ${fmt(res.lastL.p)}</b> (last swing low)${res.trend === -1 ? '' : ' — would be a CHoCH, trend change'}</li>`;
-    html += '</ul>';
+    if (res.lastL && !res.lastL.broken) {
+      const cont = res.trend === -1;
+      if ((cont ? o.useBreakout : o.useChoch) && htfOk(-1))
+        items.push(`<li class="sell">SELL ${cont ? 'breakdown' : 'reversal'} if a candle <b>closes below ${fmt(res.lastL.p)}</b> (last swing low)</li>`);
+      else if (!cont)
+        items.push(`<li class="small">Trend would flip DOWN on a close below <b>${fmt(res.lastL.p)}</b> — no trade on that first break; a sell setup can follow.</li>`);
+    }
+    if (o.htfFilter && S.htfTrend) items.push(`<li class="small">Only ${S.htfTrend === 1 ? 'BUY' : 'SELL'} signals are taken now (${HTF[S.tf]} trend is ${S.htfTrend === 1 ? 'up' : 'down'}).</li>`);
+    if (!items.length) items.push('<li class="small">No setup is close yet — wait for new swings to form.</li>');
+    html += '<ul class="plan">' + items.join('') + '</ul>';
+    html += '<div class="small">Signals still need the stop to be a sensible distance; very wide or very tight stops are skipped.</div>';
   }
   $('idea').innerHTML = html;
   setIdeaLines(open);
@@ -405,10 +426,7 @@ async function load() {
     if (token !== S.loadToken) return;
     $('loading').style.display = 'none';
     S.bars = bars;
-    // Real gold (XAU/USD) is closed from about Fri 22:00 to Sun 23:00 UTC; the gold feed barely moves then.
-    const d = new Date(), day = d.getUTCDay(), h = d.getUTCHours();
-    const goldClosed = day === 6 || (day === 5 && h >= 22) || (day === 0 && h < 23);
-    $('goldNote').style.display = S.sym === 'XAUUSDT' && goldClosed ? 'block' : 'none';
+    $('goldNote').style.display = marketClosedAt(S.sym, Date.now()) ? 'block' : 'none';
     series.setData(bars.map(x => ({ time: x.t, open: x.o, high: x.h, low: x.l, close: x.c })));
     chart.timeScale().setVisibleLogicalRange({ from: bars.length - 150, to: bars.length + 10 });
     recompute();
@@ -457,8 +475,8 @@ function connectWS() {
 
 $('sym').onchange = () => {
   $('spread').value = MARKETS[$('sym').value].spread;
-  // the fast timeframes lost money on gold in the backtest, so gold opens on 1h
-  if ($('sym').value === 'XAUUSDT' && ['5m', '15m'].includes($('tf').value)) $('tf').value = '1h';
+  // 5m is the weakest for gold, so gold opens on 15m from there
+  if ($('sym').value === 'XAUUSDT' && $('tf').value === '5m') $('tf').value = '15m';
   applyPreset(); load();
 };
 // Phones pause a page that is in the background. When it comes back (or if the feed went quiet),
