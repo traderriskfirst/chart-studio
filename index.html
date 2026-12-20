@@ -534,34 +534,53 @@ async function loadHtf() {
   } catch (e) { S.htfChanged = false; }
 }
 
-// Capital.com live candles. The stream only says when a candle starts, so a candle counts as closed
-// when the next one begins (quiet markets are caught by the 20-second missed-candle check).
+// Capital.com live prices. Its candle stream stays silent, but its tick stream ("quote", several a second)
+// works, so the live candle is built from bid ticks. When a candle finishes, its official numbers are
+// fetched from Capital.com and replace the tick-built ones before the analysis runs.
 function connectCapWS() {
   const ws = new WebSocket(CAP.stream);
   S.ws = ws;
+  const epic = CAP_EPIC[S.sym], res = CAP_RES[S.tf], ms = PA.TF_SECONDS[S.tf] * 1000;
   const send = (destination, payload) => ws.send(JSON.stringify({ destination, correlationId: String(Date.now()), cst: CAP.cst, securityToken: CAP.sec, payload }));
   ws.onopen = () => {
-    send('OHLCMarketData.subscribe', { epics: [CAP_EPIC[S.sym]], resolutions: [CAP_RES[S.tf]], type: 'classic' });
+    send('marketData.subscribe', { epics: [epic] });
     setStatus('Live · Capital.com', true);
     clearInterval(S.capPing);
     S.capPing = setInterval(() => { try { send('ping'); } catch (e) {} capGet('/ping').catch(() => {}); }, 5 * 60e3);   // keep the session alive
   };
   ws.onmessage = e => {
     let m; try { m = JSON.parse(e.data); } catch (err) { return; }
-    if (m.destination === 'OHLCMarketData.subscribe' && m.status && m.status !== 'OK') { setStatus('Capital.com stream refused — reloading…', false); return; }
-    if (m.destination !== 'ohlc.event' || !m.payload) return;
-    const p = m.payload;
-    if (p.priceType && p.priceType !== 'bid') return;
-    if (p.epic && p.epic !== CAP_EPIC[S.sym]) return;
-    const bar = { t: p.t / 1000 + TZ, o: +p.o, h: +p.h, l: +p.l, c: +p.c, v: 0, closed: false };
+    if (m.destination === 'marketData.subscribe' && m.status && m.status !== 'OK') { setStatus('Capital.com stream refused — reloading…', false); ws.close(); return; }
+    if (m.destination !== 'quote' || !m.payload || m.payload.epic !== epic) return;
+    const q = m.payload, price = +q.bid;
+    if (!isFinite(price)) return;
+    const t = Math.floor(q.timestamp / ms) * ms / 1000 + TZ;   // start of the candle this tick belongs to
     const bars = S.bars, last = bars[bars.length - 1];
-    let closedOne = false;
-    if (last && last.t === bar.t) bars[bars.length - 1] = bar;
-    else if (!last || bar.t > last.t) { if (last && !last.closed) { last.closed = true; closedOne = true; } bars.push(bar); }
-    else return;
+    let bar, finished = null;
+    if (last && last.t === t) { bar = last; bar.h = Math.max(bar.h, price); bar.l = Math.min(bar.l, price); bar.c = price; }
+    else if (!last || t > last.t) {
+      if (last && !last.closed) { last.closed = true; finished = last; }
+      bar = { t, o: price, h: price, l: price, c: price, v: 0, closed: false };
+      bars.push(bar);
+    } else return;
     series.update({ time: bar.t, open: bar.o, high: bar.h, low: bar.l, close: bar.c });
-    setStatus(`Live · Capital.com · ${fmt(bar.c)} · ${new Date().toLocaleTimeString('en-GB')}`, true);
-    if (closedOne) recompute();
+    setStatus(`Live · Capital.com · ${fmt(price)} · ${new Date().toLocaleTimeString('en-GB')}`, true);
+    if (finished) {
+      recompute();   // right away with the tick-built candle…
+      setTimeout(async () => {   // …then again with Capital.com's official candle
+        try {
+          const d = await capGet(`/prices/${epic}?resolution=${res}&max=5`);
+          if (S.ws !== ws) return;
+          let changed = false;
+          for (const p of d.prices || []) {
+            const bt = Date.parse(p.snapshotTimeUTC + 'Z') / 1000 + TZ;
+            const b = S.bars.find(x => x.t === bt && x.closed);
+            if (b) { Object.assign(b, { o: px(p, 'openPrice'), h: px(p, 'highPrice'), l: px(p, 'lowPrice'), c: px(p, 'closePrice') }); changed = true; }
+          }
+          if (changed) { series.setData(S.bars.map(x => ({ time: x.t, open: x.o, high: x.h, low: x.l, close: x.c }))); recompute(); }
+        } catch (err) {}
+      }, 4000);
+    }
   };
   ws.onclose = () => { clearInterval(S.capPing); setStatus('Reconnecting…', false); setTimeout(() => { if (S.ws === ws) load(); }, 3000); };
 }
@@ -611,7 +630,7 @@ window.addEventListener('pageshow', refreshIfStale);
 setInterval(refreshIfStale, 20000);
 // Auto-update: browsers keep an old copy of this page for a while. version.txt is checked without cache;
 // if a newer version is online, the page reloads itself with a fresh URL so the new copy is fetched.
-const APP_VERSION = '2026-12-21d';
+const APP_VERSION = '2026-12-21e';
 async function checkVersion() {
   try {
     const r = await fetch('version.txt?' + Date.now(), { cache: 'no-store' });
