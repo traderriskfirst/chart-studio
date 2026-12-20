@@ -492,6 +492,7 @@ function setStatus(text, live) { $('statusText').textContent = text; $('dot').cl
 
 async function load() {
   S.sym = $('sym').value; S.tf = $('tf').value;
+  try { localStorage.setItem('lastView', JSON.stringify({ sym: S.sym, tf: S.tf })); } catch (e) {}   // reopen on the same market
   if (S.ws) { S.ws.onclose = null; S.ws.close(); S.ws = null; }
   clearInterval(S.capPing);
   const token = S.loadToken = (S.loadToken || 0) + 1;   // a newer load (quick market switch) wins
@@ -591,7 +592,7 @@ function connectWS() {
   const wsBase = MARKETS[S.sym].futures ? 'wss://fstream.binance.com/market/ws' : 'wss://stream.binance.com:9443/ws';
   const ws = new WebSocket(`${wsBase}/${S.sym.toLowerCase()}@kline_${S.tf}`);
   S.ws = ws;
-  ws.onopen = () => setStatus('Live', true);
+  ws.onopen = () => setStatus('Live · Binance', true);
   ws.onmessage = e => {
     const k = JSON.parse(e.data).k;
     if (marketClosedAt(S.sym, k.t)) return;   // gold contract ticking while the real market is shut
@@ -600,7 +601,7 @@ function connectWS() {
     if (last && last.t === bar.t) bars[bars.length - 1] = bar;
     else if (!last || bar.t > last.t) bars.push(bar);
     series.update({ time: bar.t, open: bar.o, high: bar.h, low: bar.l, close: bar.c });
-    setStatus(`Live · ${fmt(bar.c)} · ${new Date().toLocaleTimeString('en-GB')}`, true);
+    setStatus(`Live · Binance · ${fmt(bar.c)} · ${new Date().toLocaleTimeString('en-GB')}`, true);
     if (k.x) recompute();
   };
   // After a drop, reload history too, so candles that closed while disconnected are not missed.
@@ -631,7 +632,7 @@ window.addEventListener('pageshow', refreshIfStale);
 setInterval(refreshIfStale, 20000);
 // Auto-update: browsers keep an old copy of this page for a while. version.txt is checked without cache;
 // if a newer version is online, the page reloads itself with a fresh URL so the new copy is fetched.
-const APP_VERSION = '2026-12-21f';
+const APP_VERSION = '2026-12-21g';
 async function checkVersion() {
   try {
     const r = await fetch('version.txt?' + Date.now(), { cache: 'no-store' });
@@ -675,8 +676,13 @@ $('capDisconnect').onclick = () => {
   updateCapUI(); load();
 };
 
-$('spread').value = MARKETS[S.sym].spread;
-$('tf').value = '15m';
+// Open on the market and timeframe used last time on this device (gold, 15m the first time).
+{
+  let v = null; try { v = JSON.parse(localStorage.getItem('lastView') || 'null'); } catch (e) {}
+  $('sym').value = v && MARKETS[v.sym] ? v.sym : 'XAUUSDT';
+  $('tf').value = v && TUNED[v.tf] ? v.tf : '15m';
+}
+$('spread').value = MARKETS[$('sym').value].spread;
 applyPreset();
 (async () => {
   const c = capCreds();
