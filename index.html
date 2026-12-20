@@ -495,6 +495,20 @@ document.addEventListener('visibilitychange', refreshIfStale);
 window.addEventListener('focus', refreshIfStale);
 window.addEventListener('pageshow', refreshIfStale);
 setInterval(refreshIfStale, 20000);
+// Auto-update: browsers keep an old copy of this page for a while. version.txt is checked without cache;
+// if a newer version is online, the page reloads itself with a fresh URL so the new copy is fetched.
+const APP_VERSION = '2026-12-21b';
+async function checkVersion() {
+  try {
+    const r = await fetch('version.txt?' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) return;
+    const v = (await r.text()).trim();
+    if (v && v !== APP_VERSION) location.replace(location.pathname + '?v=' + encodeURIComponent(v));
+  } catch (e) {}
+}
+checkVersion();
+setInterval(checkVersion, 10 * 60e3);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
 $('tf').onchange = () => { applyPreset(); load(); };
 $('preset').onclick = () => { applyPreset(); recompute(); };
 for (const id of ['swing', 'impulse', 'rr', 'spread', 'useBreakout', 'useZones', 'htfFilter', 'useChoch']) $(id).onchange = () => { $('tuneNote').textContent = 'Custom settings (not the tuned ones).'; recompute(); };
