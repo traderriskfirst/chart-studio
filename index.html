@@ -427,10 +427,26 @@ function connectWS() {
     setStatus(`Live · ${fmt(bar.c)} · ${new Date().toLocaleTimeString('en-GB')}`, true);
     if (k.x) recompute();
   };
-  ws.onclose = () => { setStatus('Reconnecting…', false); setTimeout(() => { if (S.ws === ws) connectWS(); }, 3000); };
+  // After a drop, reload history too, so candles that closed while disconnected are not missed.
+  ws.onclose = () => { setStatus('Reconnecting…', false); setTimeout(() => { if (S.ws === ws) load(); }, 3000); };
 }
 
 $('sym').onchange = () => { $('spread').value = MARKETS[$('sym').value].spread; load(); };
+// Phones pause a page that is in the background. When it comes back (or if the feed went quiet),
+// reload history if a candle close was missed, so the trade idea is never stale.
+function missedCandles() {
+  const b = S.bars; if (!b.length) return false;
+  const nowT = Date.now() / 1000 + TZ;
+  return nowT - b[b.length - 1].t >= PA.TF_SECONDS[S.tf] + 5;   // the newest candle should have closed already
+}
+function refreshIfStale() {
+  if (document.visibilityState !== 'visible' || !S.bars.length) return;
+  if (missedCandles()) { setStatus('Catching up on missed candles…', false); load(); }
+}
+document.addEventListener('visibilitychange', refreshIfStale);
+window.addEventListener('focus', refreshIfStale);
+window.addEventListener('pageshow', refreshIfStale);
+setInterval(refreshIfStale, 20000);
 $('tf').onchange = () => { applyPreset(); load(); };
 $('preset').onclick = () => { applyPreset(); recompute(); };
 for (const id of ['swing', 'impulse', 'rr', 'spread', 'useBreakout', 'useZones', 'htfFilter', 'useChoch']) $(id).onchange = () => { $('tuneNote').textContent = 'Custom settings (not the tuned ones).'; recompute(); };
