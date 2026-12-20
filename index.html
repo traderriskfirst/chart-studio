@@ -587,7 +587,8 @@ function connectCapWS() {
 
 function connectWS() {
   if (useCapital(S.sym)) return connectCapWS();
-  const wsBase = MARKETS[S.sym].futures ? 'wss://fstream.binance.com/ws' : 'wss://stream.binance.com:9443/ws';
+  // Binance futures market streams moved to /market/ws (the old /ws path connects but stays silent).
+  const wsBase = MARKETS[S.sym].futures ? 'wss://fstream.binance.com/market/ws' : 'wss://stream.binance.com:9443/ws';
   const ws = new WebSocket(`${wsBase}/${S.sym.toLowerCase()}@kline_${S.tf}`);
   S.ws = ws;
   ws.onopen = () => setStatus('Live', true);
@@ -630,7 +631,7 @@ window.addEventListener('pageshow', refreshIfStale);
 setInterval(refreshIfStale, 20000);
 // Auto-update: browsers keep an old copy of this page for a while. version.txt is checked without cache;
 // if a newer version is online, the page reloads itself with a fresh URL so the new copy is fetched.
-const APP_VERSION = '2026-12-21e';
+const APP_VERSION = '2026-12-21f';
 async function checkVersion() {
   try {
     const r = await fetch('version.txt?' + Date.now(), { cache: 'no-store' });
