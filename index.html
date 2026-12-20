@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Chart Studio — auto zones & trade ideas</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+  :root { --bg:#0f1115; --panel:#161a21; --line:#252b35; --text:#d8dee9; --dim:#8a93a3;
+          --green:#26a69a; --red:#ef5350; --amber:#f5b041; --blue:#5b9cf5; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 system-ui,Segoe UI,Arial,sans-serif; height:100vh; display:flex; flex-direction:column; }
+  header { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:8px 12px; border-bottom:1px solid var(--line); background:var(--panel); }
+  header h1 { font-size:15px; margin:0 8px 0 0; }
+  label { color:var(--dim); font-size:12px; display:flex; align-items:center; gap:4px; }
+  select, input, button { background:#0f1115; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:4px 6px; font:inherit; font-size:13px; }
+  input[type=number] { width:64px; }
+  button { cursor:pointer; }
+  button:hover { border-color:var(--blue); }
+  #status { margin-left:auto; color:var(--dim); font-size:12px; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--dim); margin-right:4px; }
+  .dot.live { background:var(--green); }
+  main { flex:1; display:flex; min-height:0; }
+  #chartWrap { position:relative; flex:1; min-width:0; }
+  #chart { position:absolute; inset:0; }
+  #overlay { position:absolute; inset:0; pointer-events:none; z-index:5; }
+  aside { width:360px; overflow-y:auto; border-left:1px solid var(--line); background:var(--panel); padding:10px; display:flex; flex-direction:column; gap:10px; }
+  .card { border:1px solid var(--line); border-radius:8px; padding:10px; background:#12151b; }
+  .card h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:0 0 6px; }
+  .big { font-size:20px; font-weight:700; }
+  .buy { color:var(--green); } .sell { color:var(--red); } .wait { color:var(--amber); }
+  .row { display:flex; justify-content:space-between; gap:8px; }
+  .small { font-size:12px; color:var(--dim); }
+  .plan { margin:6px 0 0; padding-left:16px; }
+  .plan li { margin:4px 0; }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  td, th { padding:3px 4px; border-bottom:1px solid var(--line); text-align:right; }
+  th:first-child, td:first-child { text-align:left; }
+  .stats { display:grid; grid-template-columns:1fr 1fr; gap:4px 12px; }
+  .stats div span { float:right; font-weight:600; }
+  .warn { color:var(--amber); font-size:12px; }
+  @media (max-width: 800px) {
+    body { height:auto; min-height:100vh; }
+    header { gap:6px 8px; padding:6px 8px; }
+    header h1 { width:100%; }
+    #status { margin-left:0; width:100%; }
+    select, input, button { font-size:16px; }
+    main { flex-direction:column; }
+    #chartWrap { flex:none; height:62vh; min-height:320px; }
+    aside { width:auto; border-left:0; border-top:1px solid var(--line); overflow:visible; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>📈 Chart Studio</h1>
+  <label>Market
+    <select id="sym">
+      <option value="BTCUSDT">Bitcoin (BTC/USD)</option>
+      <option value="PAXGUSDT">Gold proxy (PAXG ≈ XAU/USD)</option>
+      <option value="ETHUSDT">Ethereum (ETH/USD)</option>
+    </select></label>
+  <label>Timeframe
+    <select id="tf">
+      <option>5m</option><option>15m</option><option>1h</option><option>4h</option>
+    </select></label>
+  <label title="Bars on each side needed to confirm a swing high/low">Swing <input id="swing" type="number" min="2" max="10" value="3"></label>
+  <label title="A candle body bigger than this × ATR counts as an impulse (creates a zone)">Impulse×ATR <input id="impulse" type="number" step="0.1" min="0.5" value="1.3"></label>
+  <label title="Take profit as a multiple of risk">TP (R) <input id="rr" type="number" step="0.1" min="0.5" value="1.5"></label>
+  <label title="Broker spread in price units, charged on every backtest trade">Spread <input id="spread" type="number" step="0.1" min="0" value="50"></label>
+  <label><input id="useZones" type="checkbox" checked> Zone trades</label>
+  <label><input id="useBreakout" type="checkbox" checked> BOS breakouts</label>
+  <label title="Only take signals in the direction of the bigger timeframe's trend"><input id="htfFilter" type="checkbox"> With big trend only</label>
+  <button id="preset" title="Reset to the settings that tested best for this timeframe">↺ Tuned settings</button>
+  <button id="alerts">🔔 Enable alerts</button>
+  <span id="status"><span class="dot" id="dot"></span><span id="statusText">Loading…</span></span>
+</header>
+<main>
+  <div id="chartWrap"><div id="chart"></div><canvas id="overlay"></canvas></div>
+  <aside>
+    <div class="card" id="ideaCard"><h2>Trade idea</h2><div id="idea">Loading…</div></div>
+    <div class="card"><h2>Structure</h2><div id="structure"></div></div>
+    <div class="card"><h2>Backtest (same rules, this history)</h2><div id="tuneNote" class="small"></div><div id="bt"></div></div>
+    <div class="card"><h2>Recent signals</h2><div id="trades"></div></div>
+    <div class="card small">
+      Read-only analysis tool — it never places trades. Prices come from Binance spot and differ a little from Capital.com.
+      PAXG is a gold-backed token that tracks gold, not the exact Capital.com XAU/USD price.
+      A backtest shows how these rules did on past data; it does not promise future results. Not financial advice.
+    </div>
+  </aside>
+</main>
+
+<script src="analysis.js"></script>
+<script>
+// ---------- settings ----------
+// Tuned with tuning/tune.js on Binance BTC + ETH history: chosen on the older 60%, checked on the newer 40%.
+const TUNED = {
+  '5m':  { swingLen: 5, impulse: 1.3, rr: 2, useZones: false, useBreakout: true, htfFilter: false,
+           note: '5m: weak — lost money on BTC in the older data (PF 0.93). Small edge at best; the spread hurts most here. Not recommended.' },
+  '15m': { swingLen: 3, impulse: 1.3, rr: 3, useZones: true, useBreakout: true, htfFilter: false,
+           note: '15m tuned: profitable on BTC and ETH, old and new data (PF 1.07–2.45), ~1 signal per 1–2 days. Win rate only ~30–50%: expect losing runs.' },
+  '1h':  { swingLen: 5, impulse: 1.3, rr: 1, useZones: false, useBreakout: true, htfFilter: true,
+           note: '1h tuned: profitable on BTC and ETH, old and new data (PF 1.19–2.89), win rate ~60%, but only ~1 signal every 5–6 days.' },
+  '4h':  { swingLen: 2, impulse: 1.3, rr: 2, useZones: false, useBreakout: true, htfFilter: false,
+           note: '4h tuned: most consistent (PF 1.29–1.74 on both markets, old and new data), but only ~1 signal every 10+ days.' },
+};
+const MARKETS = {
+  BTCUSDT:  { spread: 50,  dp: 0 },
+  PAXGUSDT: { spread: 0.6, dp: 2 },
+  ETHUSDT:  { spread: 3,   dp: 2 },
+};
+const HISTORY = { '5m': 3000, '15m': 3000, '1h': 3000, '4h': 2000 };
+const HTF = { '5m': '1h', '15m': '4h', '1h': '4h', '4h': '1d' };
+const TZ = -new Date().getTimezoneOffset() * 60;   // show candles in local time
+const $ = id => document.getElementById(id);
+
+let S = { sym: 'BTCUSDT', tf: '5m', bars: [], res: null, bt: null, htfTrend: 0, ws: null, lines: [], alertsOn: false, lastAlertKey: '' };
+
+function opts() {
+  return {
+    swingLen: Math.max(2, +$('swing').value || 3),
+    impulse: +$('impulse').value || 1.3,
+    rr: +$('rr').value || 1.5,
+    spread: +$('spread').value || 0,
+    useBreakout: $('useBreakout').checked,
+    useZones: $('useZones').checked,
+    htfFilter: $('htfFilter').checked,
+  };
+}
+function applyPreset() {
+  const p = TUNED[$('tf').value];
+  $('swing').value = p.swingLen; $('impulse').value = p.impulse; $('rr').value = p.rr;
+  $('useZones').checked = p.useZones; $('useBreakout').checked = p.useBreakout; $('htfFilter').checked = p.htfFilter;
+  $('tuneNote').textContent = p.note;
+}
+const fmt = p => p == null ? '—' : p.toLocaleString('en-US', { minimumFractionDigits: MARKETS[S.sym].dp, maximumFractionDigits: MARKETS[S.sym].dp });
+const tstr = t => { const d = new Date((t - TZ) * 1000); return d.toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }); };
+
+// ---------- data ----------
+async function fetchKlines(sym, tf, total) {
+  let out = [], end;
+  while (out.length < total) {
+    const lim = Math.min(1000, total - out.length);
+    const url = `https://api.binance.com/api/v3/klines?symbol=${sym}&interval=${tf}&limit=${lim}` + (end ? `&endTime=${end}` : '');
+    const r = await fetch(url);
+    if (!r.ok) throw new Error('Binance returned ' + r.status);
+    const d = await r.json();
+    if (!d.length) break;
+    const now = Date.now();
+    out = d.map(k => ({ t: k[0] / 1000 + TZ, o: +k[1], h: +k[2], l: +k[3], c: +k[4], v: +k[5], closed: k[6] < now })).concat(out);
+    end = d[0][0] - 1;
+    if (d.length < lim) break;
+  }
+  return out;
+}
+
+// ---------- chart ----------
+const chart = LightweightCharts.createChart($('chart'), {
+  layout: { background: { color: '#0f1115' }, textColor: '#c3cad6' },
+  grid: { vertLines: { color: '#1b2029' }, horzLines: { color: '#1b2029' } },
+  rightPriceScale: { borderColor: '#252b35' },
+  timeScale: { borderColor: '#252b35', timeVisible: true, secondsVisible: false, rightOffset: 12 },
+  crosshair: { mode: 0 },
+  autoSize: true,
+});
+const series = chart.addCandlestickSeries({ upColor: '#26a69a', downColor: '#ef5350', borderVisible: false, wickUpColor: '#26a69a', wickDownColor: '#ef5350' });
+const canvas = $('overlay'), ctx = canvas.getContext('2d');
+
+function drawOverlay() {
+  const wrap = $('chartWrap'), dpr = window.devicePixelRatio || 1;
+  const W = wrap.clientWidth, H = wrap.clientHeight;
+  if (canvas.width !== W * dpr || canvas.height !== H * dpr) { canvas.width = W * dpr; canvas.height = H * dpr; canvas.style.width = W + 'px'; canvas.style.height = H + 'px'; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  const res = S.res; if (!res) return;
+  const b = closedBars(), ts = chart.timeScale();
+  const plotW = W - chart.priceScale('right').width();
+  const x = i => { const c = ts.timeToCoordinate(b[Math.min(i, b.length - 1)].t); return c == null ? null : c; };
+  const y = p => series.priceToCoordinate(p);
+  ctx.save(); ctx.beginPath(); ctx.rect(0, 0, plotW, H); ctx.clip();
+
+  // supply & demand zones
+  for (const z of visibleZones()) {
+    const x1 = x(z.i) ?? 0, x2 = z.endI != null ? (x(z.endI) ?? plotW) : plotW;
+    const y1 = y(z.top), y2 = y(z.bot);
+    if (y1 == null || y2 == null) continue;
+    const demand = z.type === 'demand', active = z.endI == null;
+    ctx.fillStyle = demand ? `rgba(38,166,154,${active ? 0.20 : 0.07})` : `rgba(239,83,80,${active ? 0.20 : 0.07})`;
+    ctx.strokeStyle = demand ? 'rgba(38,166,154,0.7)' : 'rgba(239,83,80,0.7)';
+    ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
+    if (active) { ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+      ctx.fillStyle = demand ? '#26a69a' : '#ef5350'; ctx.font = '11px system-ui';
+      ctx.fillText((demand ? 'Demand ' : 'Supply ') + (z.used ? '(tested)' : '(fresh)'), x1 + 4, demand ? y2 - 4 : y1 + 12); }
+  }
+
+  // BOS / CHoCH lines
+  ctx.font = '10px system-ui';
+  for (const e of res.bos.slice(-12)) {
+    const x1 = x(e.fromI), x2 = x(e.i), yy = y(e.level);
+    if (x1 == null || x2 == null || yy == null) continue;
+    ctx.strokeStyle = e.kind === 'CHoCH' ? '#f5b041' : (e.dir === 1 ? '#5b9cf5' : '#c678dd');
+    ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(x1, yy); ctx.lineTo(x2, yy); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = ctx.strokeStyle; ctx.fillText(e.kind, (x1 + x2) / 2 - 12, e.dir === 1 ? yy - 3 : yy + 11);
+  }
+  ctx.restore();
+}
+function visibleZones() {
+  const res = S.res, n = closedBars().length, last = closedBars()[n - 1].c;
+  const active = res.zones.filter(z => z.endI == null);
+  const pick = type => active.filter(z => z.type === type)
+    .sort((a, b2) => Math.abs((a.top + a.bot) / 2 - last) - Math.abs((b2.top + b2.bot) / 2 - last)).slice(0, 4);
+  const recentDead = res.zones.filter(z => z.endI != null && z.endI > n - 120).slice(-6);
+  return [...recentDead, ...pick('demand'), ...pick('supply')];
+}
+(function loop() { drawOverlay(); requestAnimationFrame(loop); })();
+
+const closedBars = () => S.bars.filter(x => x.closed);
+
+function setMarkers() {
+  const res = S.res, m = [];
+  const from = closedBars().length - 600;
+  for (const p of res.pivots) if (p.i > from)
+    m.push({ time: p.t, position: p.type === 'H' ? 'aboveBar' : 'belowBar', color: '#8a93a3', shape: 'circle', size: 0.2, text: p.label });
+  for (const s of res.signals) if (s.i > from)
+    m.push({ time: s.t, position: s.dir === 1 ? 'belowBar' : 'aboveBar', color: s.dir === 1 ? '#26a69a' : '#ef5350', shape: s.dir === 1 ? 'arrowUp' : 'arrowDown', size: 1.4, text: s.dir === 1 ? 'BUY' : 'SELL' });
+  m.sort((a, b) => a.time - b.time);
+  series.setMarkers(m);
+}
+
+function setIdeaLines(t) {
+  for (const l of S.lines) series.removePriceLine(l);
+  S.lines = [];
+  if (!t) return;
+  const add = (price, color, title) => S.lines.push(series.createPriceLine({ price, color, lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title }));
+  add(t.entry, '#5b9cf5', 'Entry'); add(t.sl, '#ef5350', 'SL'); add(t.tp, '#26a69a', 'TP1'); add(t.tp2, '#1f7f76', 'TP2');
+}
+
+// ---------- side panel ----------
+const trendTxt = t => t === 1 ? '<span class="buy">UP ▲</span>' : t === -1 ? '<span class="sell">DOWN ▼</span>' : '<span class="wait">unclear</span>';
+
+function renderPanel() {
+  const res = S.res, bt = S.bt, o = opts(), b = closedBars(), last = b[b.length - 1], A = res.atr;
+  const active = res.zones.filter(z => z.endI == null);
+  const below = active.filter(z => z.type === 'demand' && z.top < last.c).sort((a, c) => c.top - a.top)[0];
+  const above = active.filter(z => z.type === 'supply' && z.bot > last.c).sort((a, c) => a.bot - c.bot)[0];
+
+  // idea
+  let html = '';
+  const open = bt.open;
+  if (open) {
+    const d = open.dir, cls = d === 1 ? 'buy' : 'sell';
+    html += `<div class="big ${cls}">${d === 1 ? '🟢 BUY' : '🔴 SELL'} ~${fmt(open.entry)}</div>
+      <div>SL <b>${fmt(open.sl)}</b> · TP1 <b>${fmt(open.tp)}</b> · TP2 <b>${fmt(open.tp2)}</b></div>
+      <div class="small">${open.reason} · signal at ${tstr(open.t)} · now ${fmt(last.c)}</div>`;
+    if (S.htfTrend && S.htfTrend !== d) html += `<div class="warn">⚠️ Against the ${HTF[S.tf]} trend — smaller size or skip.</div>`;
+    if (b.length - 1 > open.i) html += `<div class="small">Still running — neither SL nor TP1 has been hit yet.</div>`;
+  } else {
+    html += `<div class="big wait">⏳ WAIT</div><div class="small">No setup on the last closed candle (${tstr(last.t)}). Price ${fmt(last.c)}.</div><ul class="plan">`;
+    if (res.trend >= 0 && below) {
+      const sl = below.bot - 0.2 * A, e = below.top, r = e - sl;
+      html += `<li class="buy">BUY if a candle dips into demand <b>${fmt(below.bot)}–${fmt(below.top)}</b> and closes bullish → entry ≈ ${fmt(e)}, SL ${fmt(sl)}, TP ${fmt(e + o.rr * r)}</li>`;
+    }
+    if (res.lastH && !res.lastH.broken)
+      html += `<li class="buy">BUY breakout if a candle <b>closes above ${fmt(res.lastH.p)}</b> (last swing high)${res.trend === 1 ? '' : ' — would be a CHoCH, trend change'}</li>`;
+    if (res.trend <= 0 && above) {
+      const sl = above.top + 0.2 * A, e = above.bot, r = sl - e;
+      html += `<li class="sell">SELL if a candle pokes into supply <b>${fmt(above.bot)}–${fmt(above.top)}</b> and closes bearish → entry ≈ ${fmt(e)}, SL ${fmt(sl)}, TP ${fmt(e - o.rr * r)}</li>`;
+    }
+    if (res.lastL && !res.lastL.broken)
+      html += `<li class="sell">SELL breakdown if a candle <b>closes below ${fmt(res.lastL.p)}</b> (last swing low)${res.trend === -1 ? '' : ' — would be a CHoCH, trend change'}</li>`;
+    html += '</ul>';
+  }
+  $('idea').innerHTML = html;
+  setIdeaLines(open);
+
+  // structure
+  const lastPivots = res.pivots.slice(-6).map(p => `${p.label} ${fmt(p.p)}`).join(' → ');
+  const lastBos = res.bos[res.bos.length - 1];
+  $('structure').innerHTML = `
+    <div class="row"><span>${S.tf} trend</span><b>${trendTxt(res.trend)}</b></div>
+    <div class="row"><span>${HTF[S.tf]} trend (big picture)</span><b>${trendTxt(S.htfTrend)}</b></div>
+    <div class="row"><span>ATR(14)</span><b>${fmt(A)}</b></div>
+    ${lastBos ? `<div class="small">Last ${lastBos.kind}: ${lastBos.dir === 1 ? 'up' : 'down'} through ${fmt(lastBos.level)} at ${tstr(b[lastBos.i].t)}</div>` : ''}
+    <div class="small">Swings: ${lastPivots || '—'}</div>
+    <div class="small">Nearest demand: ${below ? fmt(below.bot) + '–' + fmt(below.top) : '—'} · supply: ${above ? fmt(above.bot) + '–' + fmt(above.top) : '—'}</div>`;
+
+  // backtest
+  const s = bt.stats, days = ((b[b.length - 1].t - b[0].t) / 86400).toFixed(1);
+  const good = s.n >= 20 && s.pf > 1.2;
+  $('bt').innerHTML = `
+    <div class="small">${s.n} trades over ${days} days of ${S.tf} candles · spread ${o.spread} charged per trade · TP ${o.rr}R</div>
+    <div class="stats" style="margin-top:6px">
+      <div>Win rate <span>${(s.winRate * 100).toFixed(0)}%</span></div>
+      <div>Profit factor <span>${s.pf === Infinity ? '∞' : s.pf.toFixed(2)}</span></div>
+      <div>Net result <span class="${s.netR >= 0 ? 'buy' : 'sell'}">${s.netR >= 0 ? '+' : ''}${s.netR.toFixed(1)} R</span></div>
+      <div>Avg / trade <span>${s.avgR.toFixed(2)} R</span></div>
+      <div>Worst losing run <span>${s.maxStreak}</span></div>
+      <div>At 1% risk <span class="${s.eqPct >= 0 ? 'buy' : 'sell'}">${s.eqPct >= 0 ? '+' : ''}${s.eqPct.toFixed(1)}%</span></div>
+    </div>
+    <div class="small" style="margin-top:6px">${s.n < 20 ? 'Too few trades to judge yet.' : good ? 'These rules made money on this history (after spread).' : 'These rules did NOT make money here — don\'t trade them live as-is.'}
+    1 R = the amount risked on a trade.</div>`;
+
+  // recent trades
+  const rows = bt.trades.slice(-12).reverse().map(t => `<tr><td>${tstr(t.t)}</td><td class="${t.dir === 1 ? 'buy' : 'sell'}">${t.dir === 1 ? 'BUY' : 'SELL'}</td><td>${fmt(t.entry)}</td><td>${t.result}</td><td class="${t.r > 0 ? 'buy' : 'sell'}">${t.r > 0 ? '+' : ''}${t.r.toFixed(2)}R</td></tr>`).join('');
+  $('trades').innerHTML = rows ? `<table><tr><th>Time</th><th>Side</th><th>Entry</th><th>Exit</th><th>R</th></tr>${rows}</table>` : '<div class="small">No signals in this history.</div>';
+}
+
+// ---------- run ----------
+function recompute() {
+  const b = closedBars(); if (b.length < 100) return;
+  const o = opts();
+  S.res = PA.analyze(b, o, S.htfAt, S.tf);
+  S.bt = PA.backtest(b, S.res.signals, o.spread);
+  if (Date.now() - (S.htfLoaded || 0) > 10 * 60e3) loadHtf().then(() => { if (S.htfChanged) recompute(); });
+  setMarkers(); renderPanel(); maybeAlert();
+}
+
+function maybeAlert() {
+  const b = closedBars(), s = S.res.signals[S.res.signals.length - 1];
+  if (!s || s.i !== b.length - 1) return;
+  const key = S.sym + S.tf + s.t;
+  if (key === S.lastAlertKey) return;
+  S.lastAlertKey = key;
+  const msg = `${s.dir === 1 ? 'BUY' : 'SELL'} ${S.sym} ~${fmt(s.entry)} | SL ${fmt(s.sl)} | TP ${fmt(s.tp)}`;
+  document.title = '🔔 ' + msg;
+  if (!S.alertsOn) return;
+  try { new Notification('Chart Studio signal', { body: msg + '\n' + s.reason }); } catch (e) {}
+  beep();
+}
+let audio;
+function beep() {
+  if (!audio) return;
+  const osc = audio.createOscillator(), g = audio.createGain();
+  osc.frequency.value = 880; g.gain.value = 0.15; osc.connect(g); g.connect(audio.destination);
+  osc.start(); osc.stop(audio.currentTime + 0.35);
+}
+$('alerts').onclick = async () => {
+  audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+  try { if ('Notification' in window) await Notification.requestPermission(); } catch (e) {}
+  S.alertsOn = true; $('alerts').textContent = '🔔 Alerts on'; beep();
+};
+
+function setStatus(text, live) { $('statusText').textContent = text; $('dot').className = 'dot' + (live ? ' live' : ''); }
+
+async function load() {
+  S.sym = $('sym').value; S.tf = $('tf').value;
+  if (S.ws) { S.ws.onclose = null; S.ws.close(); S.ws = null; }
+  setStatus('Loading history…', false);
+  series.applyOptions({ priceFormat: { type: 'price', precision: MARKETS[S.sym].dp || 2, minMove: MARKETS[S.sym].dp ? 0.01 : 1 } });
+  try {
+    const [bars] = await Promise.all([fetchKlines(S.sym, S.tf, HISTORY[S.tf]), loadHtf()]);
+    S.bars = bars;
+    series.setData(bars.map(x => ({ time: x.t, open: x.o, high: x.h, low: x.l, close: x.c })));
+    chart.timeScale().setVisibleLogicalRange({ from: bars.length - 150, to: bars.length + 10 });
+    recompute();
+    connectWS();
+  } catch (e) {
+    setStatus('Could not load data: ' + e.message, false);
+    $('idea').innerHTML = '<div class="warn">Could not reach Binance. Check the internet connection and reload.</div>';
+  }
+}
+
+// Bigger-timeframe trend, refreshed every 10 minutes (used by "With big trend only" and the warning).
+async function loadHtf() {
+  const sym = S.sym, tf = S.tf, htf = HTF[tf];
+  S.htfLoaded = Date.now();
+  try {
+    const hb = (await fetchKlines(sym, htf, 1000)).filter(x => x.closed);
+    if (sym !== S.sym || tf !== S.tf) return;
+    const r = PA.analyze(hb, Object.assign(opts(), { useBreakout: false, useZones: false, htfFilter: false }), null, htf);
+    S.htfChanged = r.trend !== S.htfTrend;
+    S.htfTrend = r.trend;
+    S.htfAt = PA.htfLookup(hb, r.trendArr, htf);
+  } catch (e) { S.htfChanged = false; }
+}
+
+function connectWS() {
+  const ws = new WebSocket(`wss://stream.binance.com:9443/ws/${S.sym.toLowerCase()}@kline_${S.tf}`);
+  S.ws = ws;
+  ws.onopen = () => setStatus('Live', true);
+  ws.onmessage = e => {
+    const k = JSON.parse(e.data).k;
+    const bar = { t: k.t / 1000 + TZ, o: +k.o, h: +k.h, l: +k.l, c: +k.c, v: +k.v, closed: k.x };
+    const bars = S.bars, last = bars[bars.length - 1];
+    if (last && last.t === bar.t) bars[bars.length - 1] = bar;
+    else if (!last || bar.t > last.t) bars.push(bar);
+    series.update({ time: bar.t, open: bar.o, high: bar.h, low: bar.l, close: bar.c });
+    setStatus(`Live · ${fmt(bar.c)} · ${new Date().toLocaleTimeString('en-GB')}`, true);
+    if (k.x) recompute();
+  };
+  ws.onclose = () => { setStatus('Reconnecting…', false); setTimeout(() => { if (S.ws === ws) connectWS(); }, 3000); };
+}
+
+$('sym').onchange = () => { $('spread').value = MARKETS[$('sym').value].spread; load(); };
+$('tf').onchange = () => { applyPreset(); load(); };
+$('preset').onclick = () => { applyPreset(); recompute(); };
+for (const id of ['swing', 'impulse', 'rr', 'spread', 'useBreakout', 'useZones', 'htfFilter']) $(id).onchange = () => { $('tuneNote').textContent = 'Custom settings (not the tuned ones).'; recompute(); };
+$('spread').value = MARKETS[S.sym].spread;
+$('tf').value = '15m';
+applyPreset();
+load();
+</script>
+</body>
+</html>
