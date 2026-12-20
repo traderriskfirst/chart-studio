@@ -69,12 +69,14 @@
         const was = trend; trend = 1;
         bos.push({ i: k, fromI: lastH.i, level: lastH.p, dir: 1, kind: was === -1 ? 'CHoCH' : 'BOS' });
         if (o.useBreakout && was === 1 && lastL) addSignal(k, 1, bar.c, lastL.p - 0.1 * A, 'Break of structure up (trend continuation)');
+        if (o.useChoch && was === -1 && lastL) addSignal(k, 1, bar.c, lastL.p - 0.1 * A, 'Change of character up (trend reversal)');
       }
       if (lastL && !lastL.broken && bar.c < lastL.p) {
         lastL.broken = true;
         const was = trend; trend = -1;
         bos.push({ i: k, fromI: lastL.i, level: lastL.p, dir: -1, kind: was === 1 ? 'CHoCH' : 'BOS' });
         if (o.useBreakout && was === -1 && lastH) addSignal(k, -1, bar.c, lastH.p + 0.1 * A, 'Break of structure down (trend continuation)');
+        if (o.useChoch && was === 1 && lastH) addSignal(k, -1, bar.c, lastH.p + 0.1 * A, 'Change of character down (trend reversal)');
       }
 
       // 3) zone retests (first touch only) and invalidation

@@ -72,6 +72,7 @@
   <label title="Broker spread in price units, charged on every backtest trade">Spread <input id="spread" type="number" step="0.1" min="0" value="50"></label>
   <label><input id="useZones" type="checkbox" checked> Zone trades</label>
   <label><input id="useBreakout" type="checkbox" checked> BOS breakouts</label>
+  <label title="Also signal the FIRST break against the trend (CHoCH). Off by default: in the backtest it made 15m and 1h BTC worse."><input id="useChoch" type="checkbox"> Reversal (CHoCH) trades</label>
   <label title="Only take signals in the direction of the bigger timeframe's trend"><input id="htfFilter" type="checkbox"> With big trend only</label>
   <button id="preset" title="Reset to the settings that tested best for this timeframe">↺ Tuned settings</button>
   <button id="alerts">🔔 Enable alerts</button>
@@ -128,12 +129,13 @@ function opts() {
     useBreakout: $('useBreakout').checked,
     useZones: $('useZones').checked,
     htfFilter: $('htfFilter').checked,
+    useChoch: $('useChoch').checked,
   };
 }
 function applyPreset() {
   const p = TUNED[$('tf').value];
   $('swing').value = p.swingLen; $('impulse').value = p.impulse; $('rr').value = p.rr;
-  $('useZones').checked = p.useZones; $('useBreakout').checked = p.useBreakout; $('htfFilter').checked = p.htfFilter;
+  $('useZones').checked = p.useZones; $('useBreakout').checked = p.useBreakout; $('htfFilter').checked = p.htfFilter; $('useChoch').checked = false;
   $('tuneNote').textContent = p.note;
 }
 const fmt = p => p == null ? '—' : p.toLocaleString('en-US', { minimumFractionDigits: MARKETS[S.sym].dp, maximumFractionDigits: MARKETS[S.sym].dp });
@@ -249,7 +251,21 @@ function renderPanel() {
 
   // idea
   let html = '';
-  const open = bt.open;
+  // The idea box shows the LATEST signal while it is still fresh (≤ 3 candles old) and neither SL nor TP has been hit.
+  // (The backtest takes one trade at a time, so it can skip newer signals; the idea box must not.)
+  const sig = res.signals[res.signals.length - 1];
+  let open = null, lastOutcome = '';
+  if (sig) {
+    let hit = '';
+    for (let k = sig.i + 1; k < b.length && !hit; k++) {
+      const x = b[k];
+      if (sig.dir === 1 ? x.l <= sig.sl : x.h >= sig.sl) hit = 'SL';
+      else if (sig.dir === 1 ? x.h >= sig.tp : x.l <= sig.tp) hit = 'TP1';
+    }
+    const age = b.length - 1 - sig.i;
+    if (!hit && age <= 3) open = sig;
+    else lastOutcome = `Last signal: ${sig.dir === 1 ? 'BUY' : 'SELL'} ~${fmt(sig.entry)} at ${tstr(sig.t)} → ${hit ? hit + ' hit' : 'still open, but too late to enter now'}.`;
+  }
   if (open) {
     const d = open.dir, cls = d === 1 ? 'buy' : 'sell';
     html += `<div class="big ${cls}">${d === 1 ? '🟢 BUY' : '🔴 SELL'} ~${fmt(open.entry)}</div>
@@ -258,7 +274,14 @@ function renderPanel() {
     if (S.htfTrend && S.htfTrend !== d) html += `<div class="warn">⚠️ Against the ${HTF[S.tf]} trend — smaller size or skip.</div>`;
     if (b.length - 1 > open.i) html += `<div class="small">Still running — neither SL nor TP1 has been hit yet.</div>`;
   } else {
-    html += `<div class="big wait">⏳ WAIT</div><div class="small">No setup on the last closed candle (${tstr(last.t)}). Price ${fmt(last.c)}.</div><ul class="plan">`;
+    html += `<div class="big wait">⏳ WAIT</div><div class="small">No setup on the last closed candle (${tstr(last.t)}). Price ${fmt(last.c)}.</div>`;
+    if (lastOutcome) html += `<div class="small">${lastOutcome}</div>`;
+    const lb = res.bos[res.bos.length - 1];
+    if (lb && lb.kind === 'CHoCH' && b.length - 1 - lb.i < 40 && !o.useChoch)
+      html += `<div class="small">Trend flipped ${lb.dir === 1 ? 'UP' : 'DOWN'} at ${tstr(b[lb.i].t)} (CHoCH through ${fmt(lb.level)}). The first break against a trend is not traded — the backtest showed those lose more often. Wait for the next ${lb.dir === 1 ? 'buy' : 'sell'} setup below.</div>`;
+    if (res.lastH && res.lastL && !res.lastH.broken && !res.lastL.broken && last.c < res.lastH.p && last.c > res.lastL.p)
+      html += `<div class="small">Price is moving inside the range ${fmt(res.lastL.p)}–${fmt(res.lastH.p)}. Drops or pops inside this range are not signals; a candle has to CLOSE outside it.</div>`;
+    html += '<ul class="plan">';
     if (res.trend >= 0 && below) {
       const sl = below.bot - 0.2 * A, e = below.top, r = e - sl;
       html += `<li class="buy">BUY if a candle dips into demand <b>${fmt(below.bot)}–${fmt(below.top)}</b> and closes bullish → entry ≈ ${fmt(e)}, SL ${fmt(sl)}, TP ${fmt(e + o.rr * r)}</li>`;
@@ -410,7 +433,7 @@ function connectWS() {
 $('sym').onchange = () => { $('spread').value = MARKETS[$('sym').value].spread; load(); };
 $('tf').onchange = () => { applyPreset(); load(); };
 $('preset').onclick = () => { applyPreset(); recompute(); };
-for (const id of ['swing', 'impulse', 'rr', 'spread', 'useBreakout', 'useZones', 'htfFilter']) $(id).onchange = () => { $('tuneNote').textContent = 'Custom settings (not the tuned ones).'; recompute(); };
+for (const id of ['swing', 'impulse', 'rr', 'spread', 'useBreakout', 'useZones', 'htfFilter', 'useChoch']) $(id).onchange = () => { $('tuneNote').textContent = 'Custom settings (not the tuned ones).'; recompute(); };
 $('spread').value = MARKETS[S.sym].spread;
 $('tf').value = '15m';
 applyPreset();
