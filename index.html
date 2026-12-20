@@ -59,7 +59,7 @@
   <label>Market
     <select id="sym">
       <option value="BTCUSDT">Bitcoin (BTC/USD)</option>
-      <option value="PAXGUSDT">Gold proxy (PAXG ≈ XAU/USD)</option>
+      <option value="XAUUSDT">Gold (XAU/USD)</option>
       <option value="ETHUSDT">Ethereum (ETH/USD)</option>
     </select></label>
   <label>Timeframe
@@ -81,14 +81,14 @@
 <main>
   <div id="chartWrap"><div id="chart"></div><canvas id="overlay"></canvas><div id="loading">Loading prices…</div></div>
   <aside>
-    <div class="card warn" id="goldNote" style="display:none">⚠️ Real gold (XAU/USD) is closed for the weekend. PAXG keeps trading, but its candles are tiny and thin now, so signals here aren't meaningful until gold reopens (about Mon 03:00 UAE time).</div>
+    <div class="card warn" id="goldNote" style="display:none">⚠️ Gold (XAU/USD) is closed for the weekend. The feed still ticks a little, but candles are thin and signals aren't meaningful until gold reopens (about Mon 03:00 UAE time).</div>
     <div class="card" id="ideaCard"><h2>Trade idea</h2><div id="idea">Loading…</div></div>
     <div class="card"><h2>Structure</h2><div id="structure"></div></div>
     <div class="card"><h2>Backtest (same rules, this history)</h2><div id="tuneNote" class="small"></div><div id="bt"></div></div>
     <div class="card"><h2>Recent signals</h2><div id="trades"></div></div>
     <div class="card small">
       Read-only analysis tool — it never places trades. Prices come from Binance spot and differ a little from Capital.com.
-      PAXG is a gold-backed token that tracks gold, not the exact Capital.com XAU/USD price.
+      Gold comes from Binance's XAU/USD gold contract, which tracks spot gold to within a few dollars of Capital.com; use the SL/TP distances if prices differ slightly.
       A backtest shows how these rules did on past data; it does not promise future results. Not financial advice.
     </div>
   </aside>
@@ -110,7 +110,7 @@ const TUNED = {
 };
 const MARKETS = {
   BTCUSDT:  { spread: 50,  dp: 0 },
-  PAXGUSDT: { spread: 0.6, dp: 2 },
+  XAUUSDT:  { spread: 0.6, dp: 2, futures: true },
   ETHUSDT:  { spread: 3,   dp: 2 },
 };
 const HISTORY = { '5m': 3000, '15m': 3000, '1h': 3000, '4h': 2000 };
@@ -136,7 +136,14 @@ function applyPreset() {
   const p = TUNED[$('tf').value];
   $('swing').value = p.swingLen; $('impulse').value = p.impulse; $('rr').value = p.rr;
   $('useZones').checked = p.useZones; $('useBreakout').checked = p.useBreakout; $('htfFilter').checked = p.htfFilter; $('useChoch').checked = false;
-  $('tuneNote').textContent = p.note;
+  // Gold was checked separately (Binance XAU/USD contract, same tuned rules, spread 0.6).
+  const GOLD = {
+    '5m':  'Gold 5m: lost money (PF 0.65 over 10 days). Use 1h or 4h for gold.',
+    '15m': 'Gold 15m: lost money overall (PF 0.84 over 31 days; 0 wins in the newest part). Use 1h or 4h for gold.',
+    '1h':  'Gold 1h: made money (PF 2.03, 69% win rate over 125 days, old and new data), but only 16 trades — about 1 every week.',
+    '4h':  'Gold 4h: made money (PF 1.87 over a year, 43 trades; PF 1.23 older, 2.78 newer). Most reliable for gold, about 1 signal a week.',
+  };
+  $('tuneNote').textContent = $('sym').value === 'XAUUSDT' ? GOLD[$('tf').value] : p.note;
 }
 const fmt = p => p == null ? '—' : p.toLocaleString('en-US', { minimumFractionDigits: MARKETS[S.sym].dp, maximumFractionDigits: MARKETS[S.sym].dp });
 const tstr = t => { const d = new Date((t - TZ) * 1000); return d.toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }); };
@@ -146,7 +153,8 @@ async function fetchKlines(sym, tf, total) {
   let out = [], end;
   while (out.length < total) {
     const lim = Math.min(1000, total - out.length);
-    const url = `https://api.binance.com/api/v3/klines?symbol=${sym}&interval=${tf}&limit=${lim}` + (end ? `&endTime=${end}` : '');
+    const base = MARKETS[sym] && MARKETS[sym].futures ? 'https://fapi.binance.com/fapi/v1' : 'https://api.binance.com/api/v3';
+    const url = `${base}/klines?symbol=${sym}&interval=${tf}&limit=${lim}` + (end ? `&endTime=${end}` : '');
     const r = await fetch(url);
     if (!r.ok) throw new Error('Binance returned ' + r.status);
     const d = await r.json();
@@ -383,10 +391,10 @@ async function load() {
     if (token !== S.loadToken) return;
     $('loading').style.display = 'none';
     S.bars = bars;
-    // Real gold (XAU/USD) is closed from about Fri 22:00 to Sun 23:00 UTC; PAXG keeps trading but barely moves.
+    // Real gold (XAU/USD) is closed from about Fri 22:00 to Sun 23:00 UTC; the gold feed barely moves then.
     const d = new Date(), day = d.getUTCDay(), h = d.getUTCHours();
     const goldClosed = day === 6 || (day === 5 && h >= 22) || (day === 0 && h < 23);
-    $('goldNote').style.display = S.sym === 'PAXGUSDT' && goldClosed ? 'block' : 'none';
+    $('goldNote').style.display = S.sym === 'XAUUSDT' && goldClosed ? 'block' : 'none';
     series.setData(bars.map(x => ({ time: x.t, open: x.o, high: x.h, low: x.l, close: x.c })));
     chart.timeScale().setVisibleLogicalRange({ from: bars.length - 150, to: bars.length + 10 });
     recompute();
@@ -414,7 +422,8 @@ async function loadHtf() {
 }
 
 function connectWS() {
-  const ws = new WebSocket(`wss://stream.binance.com:9443/ws/${S.sym.toLowerCase()}@kline_${S.tf}`);
+  const wsBase = MARKETS[S.sym].futures ? 'wss://fstream.binance.com/ws' : 'wss://stream.binance.com:9443/ws';
+  const ws = new WebSocket(`${wsBase}/${S.sym.toLowerCase()}@kline_${S.tf}`);
   S.ws = ws;
   ws.onopen = () => setStatus('Live', true);
   ws.onmessage = e => {
@@ -431,7 +440,12 @@ function connectWS() {
   ws.onclose = () => { setStatus('Reconnecting…', false); setTimeout(() => { if (S.ws === ws) load(); }, 3000); };
 }
 
-$('sym').onchange = () => { $('spread').value = MARKETS[$('sym').value].spread; load(); };
+$('sym').onchange = () => {
+  $('spread').value = MARKETS[$('sym').value].spread;
+  // the fast timeframes lost money on gold in the backtest, so gold opens on 1h
+  if ($('sym').value === 'XAUUSDT' && ['5m', '15m'].includes($('tf').value)) $('tf').value = '1h';
+  applyPreset(); load();
+};
 // Phones pause a page that is in the background. When it comes back (or if the feed went quiet),
 // reload history if a candle close was missed, so the trade idea is never stale.
 function missedCandles() {
