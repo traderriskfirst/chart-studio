@@ -24,6 +24,7 @@
   #chartWrap { position:relative; flex:1; min-width:0; }
   #chart { position:absolute; inset:0; }
   #overlay { position:absolute; inset:0; pointer-events:none; z-index:5; }
+  #loading { position:absolute; inset:0; z-index:6; display:flex; align-items:center; justify-content:center; text-align:center; padding:20px; color:var(--dim); background:rgba(15,17,21,.85); font-size:15px; }
   aside { width:360px; overflow-y:auto; border-left:1px solid var(--line); background:var(--panel); padding:10px; display:flex; flex-direction:column; gap:10px; }
   .card { border:1px solid var(--line); border-radius:8px; padding:10px; background:#12151b; }
   .card h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:0 0 6px; }
@@ -45,6 +46,7 @@
     header h1 { width:100%; }
     #status { margin-left:0; width:100%; }
     select, input, button { font-size:16px; }
+    input[type=number] { width:56px; }
     main { flex-direction:column; }
     #chartWrap { flex:none; height:62vh; min-height:320px; }
     aside { width:auto; border-left:0; border-top:1px solid var(--line); overflow:visible; }
@@ -76,8 +78,9 @@
   <span id="status"><span class="dot" id="dot"></span><span id="statusText">Loading…</span></span>
 </header>
 <main>
-  <div id="chartWrap"><div id="chart"></div><canvas id="overlay"></canvas></div>
+  <div id="chartWrap"><div id="chart"></div><canvas id="overlay"></canvas><div id="loading">Loading prices…</div></div>
   <aside>
+    <div class="card warn" id="goldNote" style="display:none">⚠️ Real gold (XAU/USD) is closed for the weekend. PAXG keeps trading, but its candles are tiny and thin now, so signals here aren't meaningful until gold reopens (about Mon 03:00 UAE time).</div>
     <div class="card" id="ideaCard"><h2>Trade idea</h2><div id="idea">Loading…</div></div>
     <div class="card"><h2>Structure</h2><div id="structure"></div></div>
     <div class="card"><h2>Backtest (same rules, this history)</h2><div id="tuneNote" class="small"></div><div id="bt"></div></div>
@@ -345,16 +348,29 @@ function setStatus(text, live) { $('statusText').textContent = text; $('dot').cl
 async function load() {
   S.sym = $('sym').value; S.tf = $('tf').value;
   if (S.ws) { S.ws.onclose = null; S.ws.close(); S.ws = null; }
+  const token = S.loadToken = (S.loadToken || 0) + 1;   // a newer load (quick market switch) wins
   setStatus('Loading history…', false);
+  // clear the old market at once so nothing stale is drawn while the new one loads
+  S.res = null; S.bars = []; series.setData([]); series.setMarkers([]); setIdeaLines(null);
+  $('loading').style.display = 'flex';
+  $('idea').innerHTML = '<div class="small">Loading ' + $('sym').selectedOptions[0].text + '…</div>';
   series.applyOptions({ priceFormat: { type: 'price', precision: MARKETS[S.sym].dp || 2, minMove: MARKETS[S.sym].dp ? 0.01 : 1 } });
   try {
     const [bars] = await Promise.all([fetchKlines(S.sym, S.tf, HISTORY[S.tf]), loadHtf()]);
+    if (token !== S.loadToken) return;
+    $('loading').style.display = 'none';
     S.bars = bars;
+    // Real gold (XAU/USD) is closed from about Fri 22:00 to Sun 23:00 UTC; PAXG keeps trading but barely moves.
+    const d = new Date(), day = d.getUTCDay(), h = d.getUTCHours();
+    const goldClosed = day === 6 || (day === 5 && h >= 22) || (day === 0 && h < 23);
+    $('goldNote').style.display = S.sym === 'PAXGUSDT' && goldClosed ? 'block' : 'none';
     series.setData(bars.map(x => ({ time: x.t, open: x.o, high: x.h, low: x.l, close: x.c })));
     chart.timeScale().setVisibleLogicalRange({ from: bars.length - 150, to: bars.length + 10 });
     recompute();
     connectWS();
   } catch (e) {
+    if (token !== S.loadToken) return;
+    $('loading').textContent = 'Could not load prices. Check your connection, then reload the page.';
     setStatus('Could not load data: ' + e.message, false);
     $('idea').innerHTML = '<div class="warn">Could not reach Binance. Check the internet connection and reload.</div>';
   }
