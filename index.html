@@ -162,13 +162,23 @@ const TUNED_GOLD = {
   '4h':  { swingLen: 2, impulse: 1.3, rr: 1, useZones: false, useBreakout: true, htfFilter: true,
            note: 'Gold 4h tuned: PF 1.68, 63% win rate over a year (PF 1.78 older, 1.97 newer), but only ~2 signals a month.' },
 };
+// US Tech 100: tuned on Capital.com's own US100 history (spread 1.8), older 60% / newer 40%.
+const TUNED_US100 = {
+  '5m':  { swingLen: 2, impulse: 1.3, rr: 1, useZones: true, useBreakout: true, htfFilter: false,
+           note: 'US100 5m: weak — lost a little on the older data (PF 0.96), made money on the newer (PF 1.45), only 15 days of history. Not recommended.' },
+  '15m': { swingLen: 5, impulse: 1.3, rr: 2, useZones: true, useBreakout: true, htfFilter: false,
+           note: 'US100 15m tuned: PF 1.45 over 44 days (PF 1.75 older, 1.18 newer), 42% win rate at 2R. About 1 signal every 2 days; small sample.' },
+  '1h':  { swingLen: 3, impulse: 1.3, rr: 1.5, useZones: true, useBreakout: true, htfFilter: false,
+           note: 'US100 1h tuned: PF 1.15 over 6 months (PF 1.13 older, 1.17 newer), 55 trades — the most tested, but a small edge.' },
+  '4h':  { swingLen: 3, impulse: 1.3, rr: 2, useZones: false, useBreakout: true, htfFilter: true,
+           note: 'US100 4h tuned: PF 1.45 over 15 months (PF 1.42 older, 1.49 newer), but only 19 trades — about 1 a month.' },
+};
 function applyPreset() {
-  const p = ($('sym').value === 'XAUUSDT' ? TUNED_GOLD : TUNED)[$('tf').value];
+  const sym = $('sym').value;
+  const p = (sym === 'XAUUSDT' ? TUNED_GOLD : sym === 'US100' ? TUNED_US100 : TUNED)[$('tf').value];
   $('swing').value = p.swingLen; $('impulse').value = p.impulse; $('rr').value = p.rr;
   $('useZones').checked = p.useZones; $('useBreakout').checked = p.useBreakout; $('htfFilter').checked = p.htfFilter; $('useChoch').checked = false;
-  $('tuneNote').textContent = $('sym').value === 'US100'
-    ? 'US Tech 100: not tuned yet — it uses the Bitcoin/Ethereum settings. Judge it by the backtest below and practise on demo first.'
-    : p.note;
+  $('tuneNote').textContent = p.note;
 }
 const fmt = p => p == null ? '—' : p.toLocaleString('en-US', { minimumFractionDigits: MARKETS[S.sym].dp, maximumFractionDigits: MARKETS[S.sym].dp });
 const tstr = t => { const d = new Date((t - TZ) * 1000); return d.toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }); };
@@ -216,7 +226,7 @@ async function fetchCapital(sym, tf, total) {
   const seen = new Map(); let to = null;
   for (let page = 0; page < 8 && seen.size < total; page++) {
     let q = `/prices/${epic}?resolution=${res}&max=1000`;
-    if (to) q += `&from=${capTime(to - 1000 * sec * 1000)}&to=${capTime(to)}`;
+    if (to) q += `&to=${capTime(to)}`;   // "to" alone returns the 1000 candles before it (from+to is limited to a short range)
     let d;
     try { d = await capGet(q); } catch (e) { if (page === 0) throw e; break; }   // older history is a bonus
     const rows = d.prices || [];
@@ -228,7 +238,8 @@ async function fetchCapital(sym, tf, total) {
       first = Math.min(first, ms);
       seen.set(ms, { t: ms / 1000 + TZ, o: px(p, 'openPrice'), h: px(p, 'highPrice'), l: px(p, 'lowPrice'), c: px(p, 'closePrice'), v: p.lastTradedVolume || 0, closed: ms + sec * 1000 <= now });
     }
-    to = first - 1000;
+    if (to != null && first >= to) break;   // no older candles came back
+    to = first - sec * 1000;
   }
   return [...seen.values()].sort((a, b) => a.t - b.t).slice(-total);
 }
@@ -578,8 +589,8 @@ function connectWS() {
 
 $('sym').onchange = () => {
   $('spread').value = MARKETS[$('sym').value].spread;
-  // 5m is the weakest for gold, so gold opens on 15m from there
-  if ($('sym').value === 'XAUUSDT' && $('tf').value === '5m') $('tf').value = '15m';
+  // 5m is the weakest for gold and US100, so they open on 15m from there
+  if (['XAUUSDT', 'US100'].includes($('sym').value) && $('tf').value === '5m') $('tf').value = '15m';
   applyPreset(); load();
 };
 // Phones pause a page that is in the background. When it comes back (or if the feed went quiet),
@@ -600,7 +611,7 @@ window.addEventListener('pageshow', refreshIfStale);
 setInterval(refreshIfStale, 20000);
 // Auto-update: browsers keep an old copy of this page for a while. version.txt is checked without cache;
 // if a newer version is online, the page reloads itself with a fresh URL so the new copy is fetched.
-const APP_VERSION = '2026-12-21c';
+const APP_VERSION = '2026-12-21d';
 async function checkVersion() {
   try {
     const r = await fetch('version.txt?' + Date.now(), { cache: 'no-store' });
