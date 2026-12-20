@@ -384,8 +384,13 @@ function renderPanel() {
     html += `<div class="big wait">⏳ WAIT</div><div class="small">No setup on the last closed candle (${tstr(last.t)}). Price ${fmt(last.c)}.</div>`;
     if (lastOutcome) html += `<div class="small">${lastOutcome}</div>`;
     const lb = res.bos[res.bos.length - 1];
-    if (lb && lb.kind === 'CHoCH' && b.length - 1 - lb.i < 40 && !o.useChoch)
-      html += `<div class="small">Trend flipped ${lb.dir === 1 ? 'UP' : 'DOWN'} at ${tstr(b[lb.i].t)} (CHoCH through ${fmt(lb.level)}). The first break against a trend is not traded — the backtest showed those lose more often. Wait for the next ${lb.dir === 1 ? 'buy' : 'sell'} setup below.</div>`;
+    if (lb && lb.kind === 'CHoCH' && b.length - 1 - lb.i < 40 && !o.useChoch) {
+      const blocked = o.htfFilter && S.htfTrend && S.htfTrend !== lb.dir;   // big trend points the other way
+      html += `<div class="small">Trend flipped ${lb.dir === 1 ? 'UP' : 'DOWN'} at ${tstr(b[lb.i].t)} (CHoCH through ${fmt(lb.level)}). The first break against a trend is not traded — the backtest showed those lose more often. ` +
+        (blocked
+          ? `And the ${HTF[S.tf]} trend is still ${S.htfTrend === 1 ? 'UP' : 'DOWN'}, so no ${lb.dir === 1 ? 'buys' : 'sells'} are taken: the ${S.tf} and ${HTF[S.tf]} trends disagree — stay out until they line up again.</div>`
+          : `Wait for the next ${lb.dir === 1 ? 'buy' : 'sell'} setup below.</div>`);
+    }
     if (res.lastH && res.lastL && !res.lastH.broken && !res.lastL.broken && last.c < res.lastH.p && last.c > res.lastL.p)
       html += `<div class="small">Price is moving inside the range ${fmt(res.lastL.p)}–${fmt(res.lastH.p)}. Drops or pops inside this range are not signals; a candle has to CLOSE outside it.</div>`;
     // List ONLY what the active rules would really signal, so the plan never promises a trade that can't fire.
@@ -632,7 +637,7 @@ window.addEventListener('pageshow', refreshIfStale);
 setInterval(refreshIfStale, 20000);
 // Auto-update: browsers keep an old copy of this page for a while. version.txt is checked without cache;
 // if a newer version is online, the page reloads itself with a fresh URL so the new copy is fetched.
-const APP_VERSION = '2026-12-21g';
+const APP_VERSION = '2026-12-21h';
 async function checkVersion() {
   try {
     const r = await fetch('version.txt?' + Date.now(), { cache: 'no-store' });
