@@ -1,7 +1,7 @@
 // Always-on signal alerts. Run by GitHub Actions (.github/workflows/alerts.yml), not by the web page.
 // Uses the page's own rules (analysis.js) and tuned settings (read from index.html), so alerts match the Trade idea box.
 // It only READS prices and sends a push through ntfy.sh. It never trades.
-// Secrets (GitHub > Settings > Secrets and variables > Actions): NTFY_TOPIC, CAP_ID, CAP_KEY, CAP_PW (DEMO account key).
+// Secrets (GitHub > Settings > Secrets and variables > Actions): only NTFY_TOPIC. Prices are public, no broker login is used.
 // This repository and its logs are public: never print secrets, the topic, or account details.
 const fs = require('fs');
 const path = require('path');
@@ -9,15 +9,13 @@ const PA = require('./analysis.js');
 
 // Which charts to watch
 const WATCH = [
-  { sym: 'XAUUSDT', name: 'GOLD', epic: 'GOLD', tf: '15m', preset: 'TUNED_GOLD', dp: 2 },
-  { sym: 'BTCUSDT', name: 'BITCOIN', epic: 'BTCUSD', tf: '15m', preset: 'TUNED', dp: 0 },
+  { sym: 'XAUUSDT', name: 'GOLD', tf: '15m', preset: 'TUNED_GOLD', dp: 2 },
+  { sym: 'BTCUSDT', name: 'BITCOIN', tf: '15m', preset: 'TUNED', dp: 0 },
 ];
 const BARS = 3000, HTF_BARS = 1000, FRESH = 3;            // same history and freshness as the page
 const HTF = { '5m': '1h', '15m': '4h', '1h': '4h', '4h': '1d' };
-const RES = { '5m': 'MINUTE_5', '15m': 'MINUTE_15', '1h': 'HOUR', '4h': 'HOUR_4', '1d': 'DAY' };
-const BASE = 'https://demo-api-capital.backend-capital.com/api/v1';
 const STATE = process.env.STATE_FILE || path.join(__dirname, 'state', 'alerts.json');
-const { NTFY_TOPIC, CAP_ID, CAP_KEY, CAP_PW } = process.env;
+const { NTFY_TOPIC } = process.env;
 const TEST = process.env.TEST === 'true', DRY = process.env.DRY === 'true';
 
 const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
@@ -31,54 +29,52 @@ const MARKETS = grab('MARKETS');
 const get = (url, opt = {}) => fetch(url, { ...opt, signal: AbortSignal.timeout(20000) });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-// ---------- prices ----------
-let session = null;
-async function login() {
-  const r = await get(BASE + '/session', { method: 'POST', headers: { 'X-CAP-API-KEY': CAP_KEY, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ identifier: CAP_ID, password: CAP_PW, encryptedPassword: false }) });
-  if (!r.ok) throw new Error(`Capital.com login failed (${r.status})`);
-  session = { CST: r.headers.get('cst'), 'X-SECURITY-TOKEN': r.headers.get('x-security-token') };
-}
-const px = (p, k) => (p[k].bid != null ? p[k].bid : p[k].ask);
-async function capital(epic, tf, total) {
-  if (!session) await login();
-  const sec = PA.TF_SECONDS[tf], seen = new Map();
-  let to = null;
-  for (let page = 0; page < 8 && seen.size < total; page++) {
-    const q = to ? `&to=${new Date(to).toISOString().slice(0, 19)}` : '';
-    const r = await get(`${BASE}/prices/${epic}?resolution=${RES[tf]}&max=1000${q}`, { headers: session });
-    if (!r.ok) throw new Error(`Capital.com prices failed (${r.status}) for ${epic} ${tf}`);
-    const rows = (await r.json()).prices || [];
-    if (!rows.length) break;
-    let first = Infinity;
-    for (const p of rows) {
-      const ms = Date.parse(p.snapshotTimeUTC + 'Z');
-      first = Math.min(first, ms);
-      seen.set(ms, { t: ms / 1000, o: px(p, 'openPrice'), h: px(p, 'highPrice'), l: px(p, 'lowPrice'), c: px(p, 'closePrice') });
-    }
-    if (to != null && first >= to) break;
-    to = first - sec * 1000;
-    await sleep(150);
-  }
-  return [...seen.values()].sort((a, b) => a.t - b.t).slice(-total);
-}
-// Without a Capital.com key: Binance's public data mirror (Bitcoin only, it has no gold).
-async function binance(sym, tf, total) {
+// ---------- prices (public, no key) ----------
+const j = async (url, name) => { const r = await get(url); if (!r.ok) throw new Error(`${name} prices failed (${r.status})`); return r.json(); };
+async function binance(sym, tf, total) {                 // Bitcoin: Binance's public data mirror
   let out = [], end;
   while (out.length < total) {
     const lim = Math.min(1000, total - out.length);
-    const r = await get(`https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=${tf}&limit=${lim}${end ? `&endTime=${end}` : ''}`);
-    if (!r.ok) throw new Error(`Binance prices failed (${r.status}) for ${sym}`);
-    const d = await r.json();
+    const d = await j(`https://data-api.binance.vision/api/v3/klines?symbol=${sym}&interval=${tf}&limit=${lim}${end ? `&endTime=${end}` : ''}`, 'Binance');
     out = d.map(k => ({ t: k[0] / 1000, o: +k[1], h: +k[2], l: +k[3], c: +k[4] })).concat(out);
     if (d.length < lim) break;
     end = d[0][0] - 1;
   }
   return out;
 }
-const hasKey = !!(CAP_ID && CAP_KEY && CAP_PW);
-const load = (w, tf, n) => (hasKey ? capital(w.epic, tf, n) : binance(w.sym, tf, n));
-
+async function okxGold(tf, total) {                      // Gold: OKX XAU contract, 100-300 candles per request
+  const seen = new Map(), bar = tf.replace('h', 'H').replace('d', 'Dutc');
+  let after = '';
+  while (seen.size < total) {
+    const d = (await j(`https://www.okx.com/api/v5/market/${after ? 'history-candles' : 'candles'}?instId=XAU-USDT-SWAP&bar=${bar}&limit=${after ? 100 : 300}${after}`, 'OKX')).data || [];
+    if (!d.length) break;
+    for (const k of d) seen.set(+k[0], { t: k[0] / 1000, o: +k[1], h: +k[2], l: +k[3], c: +k[4] });
+    after = `&after=${d[d.length - 1][0]}`;
+    await sleep(120);
+  }
+  return [...seen.values()].sort((x, y) => x.t - y.t).slice(-total);
+}
+async function gateGold(tf, total) {                     // backup for gold
+  const sec = PA.TF_SECONDS[tf], seen = new Map();
+  let to = Math.floor(Date.now() / 1000);
+  while (seen.size < total) {
+    const d = await j(`https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract=XAU_USDT&interval=${tf}&from=${to - 999 * sec}&to=${to}`, 'Gate');
+    if (!d.length) break;
+    for (const k of d) seen.set(k.t, { t: k.t, o: +k.o, h: +k.h, l: +k.l, c: +k.c });
+    to = d[0].t - sec;
+  }
+  return [...seen.values()].sort((x, y) => x.t - y.t).slice(-total);
+}
+async function load(w, tf, n, src) {
+  if (w.sym !== 'XAUUSDT') return binance(w.sym, tf, n);
+  const b = await (src === 'Gate' ? gateGold : okxGold)(tf, n);
+  return b.filter(x => !marketClosed(w.sym, x.t * 1000));   // the page drops closed-hour gold candles too
+}
+async function loadBoth(w) {                              // both timeframes always come from the same source
+  const from = async src => [await load(w, w.tf, BARS, src), await load(w, HTF[w.tf], HTF_BARS, src)];
+  try { return await from('OKX'); }
+  catch (e) { if (w.sym !== 'XAUUSDT') throw e; console.log(`${w.name}: ${e.message}, using the backup source`); return from('Gate'); }
+}
 // Gold trades Sun 18:00 – Fri 17:00 New York time with a break 17:00–18:00 (same rule as the page).
 const ny = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: 'numeric', hourCycle: 'h23' });
 function marketClosed(sym, ms) {
@@ -127,11 +123,10 @@ function writeState(s) { fs.mkdirSync(path.dirname(STATE), { recursive: true });
   for (const w of WATCH) {
     const id = `${w.sym}-${w.tf}`, sec = PA.TF_SECONDS[w.tf], now = Date.now() / 1000;
     const candle = Math.floor(now / sec) * sec;                       // start of the candle forming now
-    if (!hasKey && w.sym === 'XAUUSDT') { report.push(`${w.name}: needs the Capital.com key`); console.log(`${id}: skipped, no Capital.com key`); continue; }
     if (!TEST && !DRY && state.checked[id] === candle) { console.log(`${id}: no new candle`); continue; }
     if (!TEST && !DRY && marketClosed(w.sym, now * 1000)) { console.log(`${id}: market closed`); continue; }
     try {
-      const bars = await load(w, w.tf, BARS), hbars = await load(w, HTF[w.tf], HTF_BARS);
+      const [bars, hbars] = await loadBoth(w);
       const r = latestSignal(w, bars, hbars, now), s = r.sig, f = p => p.toLocaleString('en-US', { minimumFractionDigits: w.dp, maximumFractionDigits: w.dp });
       const T = t => (t === 1 ? 'up' : t === -1 ? 'down' : 'unclear');
       console.log(`${id}: ${bars.length} candles, ${w.tf} ${T(r.trend)}, ${HTF[w.tf]} ${T(r.htf)}, ${s ? (s.dir === 1 ? 'BUY' : 'SELL') : 'WAIT'}`);
@@ -139,7 +134,7 @@ function writeState(s) { fs.mkdirSync(path.dirname(STATE), { recursive: true });
       if (s && state.sent[id] !== s.t) {
         const mins = Math.max(0, Math.round((now - s.t - sec) / 60)), side = s.dir === 1 ? 'BUY' : 'SELL';
         await push(`${side} ${w.name} ~${f(s.entry)}`,
-          `SL ${f(s.sl)} | TP1 ${f(s.tp)} | TP2 ${f(s.tp2)}\nPrice now ${f(r.live)} | signal ${mins} min ago (${w.tf})\n${s.reason}` +
+          `SL ${f(s.sl)} | TP1 ${f(s.tp)} | TP2 ${f(s.tp2)}\nFrom YOUR entry: SL ${f(Math.abs(s.entry - s.sl))} away, TP1 ${f(Math.abs(s.tp - s.entry))} away, TP2 ${f(Math.abs(s.tp2 - s.entry))} away\nPrice now ${f(r.live)} | signal ${mins} min ago (${w.tf})\n${s.reason}` +
           `${r.htf && r.htf !== s.dir ? `\nAgainst the ${HTF[w.tf]} trend: smaller size or skip.` : ''}\nOnly if price is still near the entry. Practise on demo.`,
           [s.dir === 1 ? 'green_circle' : 'red_circle'], 5);
         state.sent[id] = s.t;
