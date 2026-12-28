@@ -7,12 +7,12 @@ const fs = require('fs');
 const path = require('path');
 const PA = require('./analysis.js');
 
-// Which charts to watch
+// Which charts to watch: 1h was the steadiest for both in the 2026-12-28 backtest, and it copes with GitHub's late timer
 const WATCH = [
-  { sym: 'XAUUSDT', name: 'GOLD', tf: '15m', preset: 'TUNED_GOLD', dp: 2 },
-  { sym: 'BTCUSDT', name: 'BITCOIN', tf: '15m', preset: 'TUNED', dp: 0 },
+  { sym: 'XAUUSDT', name: 'GOLD', tf: '1h', preset: 'TUNED_GOLD', dp: 2 },
+  { sym: 'BTCUSDT', name: 'BITCOIN', tf: '1h', preset: 'TUNED', dp: 0 },
 ];
-const BARS = 3000, HTF_BARS = 1000, FRESH = 3;            // same history and freshness as the page
+const BARS = 3000, HTF_BARS = 1000, FRESH = 1;            // alert at most 1 candle after the signal candle
 const HTF = { '5m': '1h', '15m': '4h', '1h': '4h', '4h': '1d' };
 const STATE = process.env.STATE_FILE || path.join(__dirname, 'state', 'alerts.json');
 const { NTFY_TOPIC } = process.env;
