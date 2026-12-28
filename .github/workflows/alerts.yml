@@ -26,9 +26,6 @@ jobs:
       - run: node alerts.js
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
-          CAP_ID: ${{ secrets.CAP_ID }}
-          CAP_KEY: ${{ secrets.CAP_KEY }}
-          CAP_PW: ${{ secrets.CAP_PW }}
           TEST: ${{ inputs.test || false }}
       - uses: actions/cache/save@v6
         if: always() && hashFiles('state/alerts.json') != ''
