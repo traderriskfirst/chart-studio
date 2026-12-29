@@ -12,7 +12,7 @@ const WATCH = [
   { sym: 'XAUUSDT', name: 'GOLD', tf: '1h', preset: 'TUNED_GOLD', dp: 2 },
   { sym: 'BTCUSDT', name: 'BITCOIN', tf: '1h', preset: 'TUNED', dp: 0 },
 ];
-const BARS = 3000, HTF_BARS = 1000, FRESH = 1;            // alert at most 1 candle after the signal candle
+const BARS = 3000, HTF_BARS = 1000, FRESH = 2;            // alert at most 2 candles late: GitHub's checks can be 2 hours apart
 const HTF = { '5m': '1h', '15m': '4h', '1h': '4h', '4h': '1d' };
 const STATE = process.env.STATE_FILE || path.join(__dirname, 'state', 'alerts.json');
 const { NTFY_TOPIC } = process.env;
