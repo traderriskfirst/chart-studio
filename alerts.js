@@ -11,9 +11,9 @@ const PA = require('./analysis.js');
 // fresh = how many candles late an alert may still be sent (GitHub's checks can be 1-2 hours apart).
 const WATCH = [
   { sym: 'XAUUSDT', name: 'GOLD', tf: '15m', fresh: 3, preset: 'TUNED_GOLD', dp: 2 },
-  { sym: 'BTCUSDT', name: 'BITCOIN', tf: '15m', fresh: 3, preset: 'TUNED', dp: 0 },
+  // paused at the user's request (2026-12-29): { sym: 'BTCUSDT', name: 'BITCOIN', tf: '15m', fresh: 3, preset: 'TUNED', dp: 0 },
   { sym: 'XAUUSDT', name: 'GOLD', tf: '1h', fresh: 2, preset: 'TUNED_GOLD', dp: 2 },
-  { sym: 'BTCUSDT', name: 'BITCOIN', tf: '1h', fresh: 2, preset: 'TUNED', dp: 0 },
+  // paused at the user's request (2026-12-29): { sym: 'BTCUSDT', name: 'BITCOIN', tf: '1h', fresh: 2, preset: 'TUNED', dp: 0 },
 ];
 const BARS = 3000, HTF_BARS = 1000;
 const HTF = { '5m': '1h', '15m': '4h', '1h': '4h', '4h': '1d' };
