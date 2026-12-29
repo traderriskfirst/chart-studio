@@ -7,12 +7,15 @@ const fs = require('fs');
 const path = require('path');
 const PA = require('./analysis.js');
 
-// Which charts to watch: 1h was the steadiest for both in the 2026-12-28 backtest, and it copes with GitHub's late timer
+// Which charts to watch: 1h was the steadiest for both in the 2026-12-28 backtest; 15m added at the user's request.
+// fresh = how many candles late an alert may still be sent (GitHub's checks can be 1-2 hours apart).
 const WATCH = [
-  { sym: 'XAUUSDT', name: 'GOLD', tf: '1h', preset: 'TUNED_GOLD', dp: 2 },
-  { sym: 'BTCUSDT', name: 'BITCOIN', tf: '1h', preset: 'TUNED', dp: 0 },
+  { sym: 'XAUUSDT', name: 'GOLD', tf: '15m', fresh: 3, preset: 'TUNED_GOLD', dp: 2 },
+  { sym: 'BTCUSDT', name: 'BITCOIN', tf: '15m', fresh: 3, preset: 'TUNED', dp: 0 },
+  { sym: 'XAUUSDT', name: 'GOLD', tf: '1h', fresh: 2, preset: 'TUNED_GOLD', dp: 2 },
+  { sym: 'BTCUSDT', name: 'BITCOIN', tf: '1h', fresh: 2, preset: 'TUNED', dp: 0 },
 ];
-const BARS = 3000, HTF_BARS = 1000, FRESH = 2;            // alert at most 2 candles late: GitHub's checks can be 2 hours apart
+const BARS = 3000, HTF_BARS = 1000;
 const HTF = { '5m': '1h', '15m': '4h', '1h': '4h', '4h': '1d' };
 const STATE = process.env.STATE_FILE || path.join(__dirname, 'state', 'alerts.json');
 const { NTFY_TOPIC } = process.env;
@@ -93,7 +96,7 @@ function latestSignal(w, bars, hbars, now) {
   const res = PA.analyze(b, o, PA.htfLookup(hb, hr.trendArr, HTF[w.tf]), w.tf);
   const info = { trend: res.trend, htf: hr.trend, last: b[b.length - 1], live: bars[bars.length - 1].c, sig: null };
   const s = res.signals[res.signals.length - 1];
-  if (!s || b.length - 1 - s.i > FRESH) return info;
+  if (!s || b.length - 1 - s.i > w.fresh) return info;
   // skip it if SL or TP1 was already reached, including in the candle still forming
   const later = bars.filter(x => x.t > s.t);
   if (later.some(x => (s.dir === 1 ? x.l <= s.sl || x.h >= s.tp : x.h >= s.sl || x.l <= s.tp))) return info;
@@ -133,7 +136,7 @@ function writeState(s) { fs.mkdirSync(path.dirname(STATE), { recursive: true });
       report.push(`${w.name} ${f(r.live)}: ${s ? (s.dir === 1 ? 'BUY' : 'SELL') : 'WAIT'} (${w.tf} ${T(r.trend)}, ${HTF[w.tf]} ${T(r.htf)})`);
       if (s && state.sent[id] !== s.t) {
         const mins = Math.max(0, Math.round((now - s.t - sec) / 60)), side = s.dir === 1 ? 'BUY' : 'SELL';
-        await push(`${side} ${w.name} ~${f(s.entry)}`,
+        await push(`${side} ${w.name} ${w.tf} ~${f(s.entry)}`,
           `SL ${f(s.sl)} | TP1 ${f(s.tp)} | TP2 ${f(s.tp2)}\nFrom YOUR entry: SL ${f(Math.abs(s.entry - s.sl))} away, TP1 ${f(Math.abs(s.tp - s.entry))} away, TP2 ${f(Math.abs(s.tp2 - s.entry))} away\nPrice now ${f(r.live)} | signal ${mins} min ago (${w.tf})\n${s.reason}` +
           `${r.htf && r.htf !== s.dir ? `\nAgainst the ${HTF[w.tf]} trend: smaller size or skip.` : ''}\nOnly if price is still near the entry. Practise on demo.`,
           [s.dir === 1 ? 'green_circle' : 'red_circle'], 5);
