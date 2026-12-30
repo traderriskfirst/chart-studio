@@ -105,10 +105,10 @@ function latestSignal(w, bars, hbars, now) {
 }
 
 // ---------- push ----------
-async function push(title, message, tags, priority = 4) {
+async function push(title, message, tags, priority = 4, view = '') {
   if (DRY) { console.log(`[dry run] ${title}\n${message}`); return; }
   const r = await get('https://ntfy.sh/', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ topic: NTFY_TOPIC, title, message, tags, priority, click: 'https://traderriskfirst.github.io/chart-studio/' }) });
+    body: JSON.stringify({ topic: NTFY_TOPIC, title, message, tags, priority, click: 'https://traderriskfirst.github.io/chart-studio/' + (view && '?view=' + view) }) });
   if (!r.ok) throw new Error(`ntfy refused the message (${r.status})`);
 }
 
@@ -139,7 +139,7 @@ function writeState(s) { fs.mkdirSync(path.dirname(STATE), { recursive: true });
         await push(`${side} ${w.name} ${w.tf} ~${f(s.entry)}`,
           `SL ${f(s.sl)} | TP1 ${f(s.tp)} | TP2 ${f(s.tp2)}\nFrom YOUR entry: SL ${f(Math.abs(s.entry - s.sl))} away, TP1 ${f(Math.abs(s.tp - s.entry))} away, TP2 ${f(Math.abs(s.tp2 - s.entry))} away\nPrice now ${f(r.live)} | signal ${mins} min ago (${w.tf})\n${s.reason}` +
           `${r.htf && r.htf !== s.dir ? `\nAgainst the ${HTF[w.tf]} trend: smaller size or skip.` : ''}\nOnly if price is still near the entry. Practise on demo.`,
-          [s.dir === 1 ? 'green_circle' : 'red_circle'], 5);
+          [s.dir === 1 ? 'green_circle' : 'red_circle'], 5, id);   // tap opens this market and timeframe
         state.sent[id] = s.t;
       }
       state.checked[id] = candle;                                     // only after success, so a failure is retried

@@ -637,7 +637,7 @@ window.addEventListener('pageshow', refreshIfStale);
 setInterval(refreshIfStale, 20000);
 // Auto-update: browsers keep an old copy of this page for a while. version.txt is checked without cache;
 // if a newer version is online, the page reloads itself with a fresh URL so the new copy is fetched.
-const APP_VERSION = '2026-12-21h';
+const APP_VERSION = '2026-12-30a';
 async function checkVersion() {
   try {
     const r = await fetch('version.txt?' + Date.now(), { cache: 'no-store' });
@@ -682,8 +682,15 @@ $('capDisconnect').onclick = () => {
 };
 
 // Open on the market and timeframe used last time on this device (gold, 15m the first time).
+// A phone alert links here with ?view=XAUUSDT-15m, so the page opens on the chart the alert is about.
 {
   let v = null; try { v = JSON.parse(localStorage.getItem('lastView') || 'null'); } catch (e) {}
+  const [qs, qt] = (new URLSearchParams(location.search).get('view') || '').split('-');
+  if (Object.hasOwn(MARKETS, qs) && Object.hasOwn(TUNED, qt || '')) {
+    v = { sym: qs, tf: qt };
+    try { localStorage.setItem('lastView', JSON.stringify(v)); } catch (e) {}   // survives an auto-update reload
+    history.replaceState(null, '', location.pathname);                          // a later refresh keeps the user's own choice
+  }
   $('sym').value = v && MARKETS[v.sym] ? v.sym : 'XAUUSDT';
   $('tf').value = v && TUNED[v.tf] ? v.tf : '15m';
 }
