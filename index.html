@@ -37,6 +37,7 @@
   table { width:100%; border-collapse:collapse; font-size:12px; }
   td, th { padding:3px 4px; border-bottom:1px solid var(--line); text-align:right; }
   th:first-child, td:first-child { text-align:left; }
+  #trades tr.sig td { border-bottom:0; padding-bottom:0; } #trades tr.lv td { text-align:left; padding-bottom:6px; }
   .stats { display:grid; grid-template-columns:1fr 1fr; gap:4px 12px; }
   .stats div span { float:right; font-weight:600; }
   .warn { color:var(--amber); font-size:12px; }
@@ -420,6 +421,18 @@ for (const id of ['szEquity', 'szRisk', 'szStop', 'szUnits']) $(id).oninput = sa
 // ---------- side panel ----------
 const trendTxt = t => t === 1 ? '<span class="buy">UP ▲</span>' : t === -1 ? '<span class="sell">DOWN ▼</span>' : '<span class="wait">unclear</span>';
 
+// What a signal reached: SL is checked first when one candle touches both, as in the backtest.
+function signalOutcome(b, x) {
+  const d = x.dir; let tps = 0;
+  for (let k = x.i + 1; k < b.length; k++) {
+    if (d === 1 ? b[k].l <= x.sl : b[k].h >= x.sl) return { tps, sl: true };
+    const far = d === 1 ? b[k].h : b[k].l;
+    if ((far - x.tp2) * d >= 0) return { tps: 2, sl: false };
+    if ((far - x.tp) * d >= 0) tps = 1;
+  }
+  return { tps, sl: false };
+}
+
 function renderPanel() {
   const res = S.res, bt = S.bt, o = opts(), b = closedBars(), last = b[b.length - 1], A = res.atr;
   const active = res.zones.filter(z => z.endI == null);
@@ -527,9 +540,15 @@ function renderPanel() {
     <div class="small" style="margin-top:6px">${s.n < 20 ? 'Too few trades to judge yet.' : good ? 'These rules made money on this history (after spread).' : 'These rules did NOT make money here — don\'t trade them live as-is.'}
     1 R = the amount risked on a trade.</div>`;
 
-  // recent trades
-  const rows = bt.trades.slice(-12).reverse().map(t => `<tr><td>${tstr(t.t)}</td><td class="${t.dir === 1 ? 'buy' : 'sell'}">${t.dir === 1 ? 'BUY' : 'SELL'}</td><td>${fmt(t.entry)}</td><td>${t.result}</td><td class="${t.r > 0 ? 'buy' : 'sell'}">${t.r > 0 ? '+' : ''}${t.r.toFixed(2)}R</td></tr>`).join('');
-  $('trades').innerHTML = rows ? `<table><tr><th>Time</th><th>Side</th><th>Entry</th><th>Exit</th><th>R</th></tr>${rows}</table>` : '<div class="small">No signals in this history.</div>';
+  // recent signals: every signal (like the phone alerts), not only the ones the one-at-a-time backtest took
+  const rows = res.signals.slice(-15).reverse().map(x => {
+    const y = signalOutcome(b, x), won = y.tps > 0, pts = y.tps ? Math.abs(x.tp - x.entry) - o.spread : y.sl ? -x.risk - o.spread : null;
+    const exit = y.tps === 2 ? 'TP2 ✅' : won ? (y.sl ? 'TP1 ✅, then SL' : 'TP1 ✅') : y.sl ? 'SL ❌' : 'open';
+    return `<tr class="sig"><td>${tstr(x.t)}</td><td class="${x.dir === 1 ? 'buy' : 'sell'}">${x.dir === 1 ? 'BUY' : 'SELL'}</td><td>${fmt(x.entry)}</td><td>${exit}</td><td class="${pts == null ? '' : pts > 0 ? 'buy' : 'sell'}">${pts == null ? '—' : (pts > 0 ? '+' : '') + fmt(pts)}</td></tr>
+      <tr class="lv"><td colspan="5"><span class="sell">SL ${fmt(x.sl)}</span> · <span class="buy">TP1 ${fmt(x.tp)}</span> · <span class="buy">TP2 ${fmt(x.tp2)}</span></td></tr>`;
+  }).join('');
+  $('trades').innerHTML = rows ? `<table><tr><th>Candle</th><th>Side</th><th>Entry</th><th>Reached</th><th>Points</th></tr>${rows}</table>
+    <div class="small" style="margin-top:6px">Points = result if you close the whole trade at TP1, after spread. "Reached" shows the furthest target hit before the SL. The backtest above takes one trade at a time, so it can count fewer signals.</div>` : '<div class="small">No signals in this history.</div>';
 }
 
 // ---------- run ----------
@@ -711,7 +730,7 @@ window.addEventListener('pageshow', refreshIfStale);
 setInterval(refreshIfStale, 20000);
 // Auto-update: browsers keep an old copy of this page for a while. version.txt is checked without cache;
 // if a newer version is online, the page reloads itself with a fresh URL so the new copy is fetched.
-const APP_VERSION = '2027-01-01c';
+const APP_VERSION = '2027-01-01d';
 async function checkVersion() {
   try {
     const r = await fetch('version.txt?' + Date.now(), { cache: 'no-store' });
