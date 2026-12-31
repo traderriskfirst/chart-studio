@@ -104,6 +104,18 @@ function latestSignal(w, bars, hbars, now) {
   return info;
 }
 
+// ---------- buyers and sellers inside the signal candle (information only, never blocks an alert) ----------
+async function flowLine(w, s) {
+  if (w.sym !== 'XAUUSDT') return '';
+  try {
+    const d = (await j(`https://www.okx.com/api/v5/rubik/stat/taker-volume-contract?instId=XAU-USDT-SWAP&period=${w.tf.replace('h', 'H')}&unit=0&begin=${s.t * 1000 - 1}&end=${s.t * 1000 + 1}`, 'OKX')).data || [];
+    const x = d.find(q => +q[0] === s.t * 1000), sell = x ? +x[1] : 0, buy = x ? +x[2] : 0;
+    if (!(sell + buy > 0)) return '';
+    const pb = Math.round(100 * buy / (sell + buy)), mine = s.dir === 1 ? pb : 100 - pb;
+    return `\nInside the candle: ${pb}% buyers, ${100 - pb}% sellers (${mine >= 55 ? 'supports this signal' : mine >= 50 ? 'weak support' : 'against this signal'})`;
+  } catch (e) { return ''; }
+}
+
 // ---------- push ----------
 async function push(title, message, tags, priority = 4, view = '') {
   if (DRY) { console.log(`[dry run] ${title}\n${message}`); return; }
@@ -136,8 +148,9 @@ function writeState(s) { fs.mkdirSync(path.dirname(STATE), { recursive: true });
       report.push(`${w.name} ${f(r.live)}: ${s ? (s.dir === 1 ? 'BUY' : 'SELL') : 'WAIT'} (${w.tf} ${T(r.trend)}, ${HTF[w.tf]} ${T(r.htf)})`);
       if (s && state.sent[id] !== s.t) {
         const mins = Math.max(0, Math.round((now - s.t - sec) / 60)), side = s.dir === 1 ? 'BUY' : 'SELL';
+        const gold = w.sym === 'XAUUSDT', stop = gold ? `\n${s.risk > 30 ? '⚠️ WIDE STOP' : 'Stop'}: ${s.risk.toFixed(0)} points, about $${s.risk.toFixed(0)} loss at 0.01 lot (if 0.01 lot = 1 oz)` : '';
         await push(`${side} ${w.name} ${w.tf} ~${f(s.entry)}`,
-          `SL ${f(s.sl)} | TP1 ${f(s.tp)} | TP2 ${f(s.tp2)}\nFrom YOUR entry: SL ${f(Math.abs(s.entry - s.sl))} away, TP1 ${f(Math.abs(s.tp - s.entry))} away, TP2 ${f(Math.abs(s.tp2 - s.entry))} away\nPrice now ${f(r.live)} | signal ${mins} min ago (${w.tf})\n${s.reason}` +
+          `SL ${f(s.sl)} | TP1 ${f(s.tp)} | TP2 ${f(s.tp2)}\nFrom YOUR entry: SL ${f(Math.abs(s.entry - s.sl))} away, TP1 ${f(Math.abs(s.tp - s.entry))} away, TP2 ${f(Math.abs(s.tp2 - s.entry))} away${stop}\nPrice now ${f(r.live)} | signal ${mins} min ago (${w.tf})\n${s.reason}${await flowLine(w, s)}` +
           `${r.htf && r.htf !== s.dir ? `\nAgainst the ${HTF[w.tf]} trend: smaller size or skip.` : ''}\nOnly if price is still near the entry. Practise on demo.`,
           [s.dir === 1 ? 'green_circle' : 'red_circle'], 5, id);   // tap opens this market and timeframe
         state.sent[id] = s.t;

@@ -26,7 +26,8 @@
 
   // Walks the closed candles one by one using only what was known at each candle
   // (a swing is confirmed swingLen candles after it forms), so the backtest has no look-ahead.
-  // Options: swingLen, impulse, rr, spread, useZones, useBreakout, htfFilter, minRiskAtr, maxRiskAtr.
+  // Options: swingLen, impulse, rr, spread, useZones, useBreakout, htfFilter, minRiskAtr, maxRiskAtr,
+  // stopCapAtr (a wider structural stop is pulled in to this many ATR; the signal itself is kept).
   // htfTrendAt: optional fn(time) -> bigger-timeframe trend; with htfFilter only trades in that direction.
   function analyze(b, o, htfTrendAt, tf) {
     const L = o.swingLen, atr = atrArr(b), n = b.length;
@@ -36,11 +37,12 @@
     let lastH = null, lastL = null, prevH = null, prevL = null, trend = 0;
 
     const addSignal = (k, dir, entry, sl, reason) => {
-      const A = atr[k], risk = (entry - sl) * dir;
+      const A = atr[k]; let risk = (entry - sl) * dir;
       if (!(risk > minR * A && risk < maxR * A)) return;
       if (risk < 2 * (o.spread || 0)) return;            // stop too tight: the spread alone would eat it
       if (o.htfFilter && htfTrendAt && htfTrendAt(b[k].t + closeSec) !== dir) return;
       if (signals.length && signals[signals.length - 1].i === k) return;
+      if (o.stopCapAtr && risk > o.stopCapAtr * A) { risk = o.stopCapAtr * A; sl = entry - dir * risk; }
       signals.push({ i: k, t: b[k].t, dir, entry, sl, risk,
         tp: entry + dir * o.rr * risk, tp2: entry + dir * (o.rr + 1) * risk, reason });
     };
