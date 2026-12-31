@@ -11,9 +11,10 @@ const PA = require('./analysis.js');
 // fresh = how many candles late an alert may still be sent (GitHub's checks can be 1-2 hours apart).
 const WATCH = [
   { sym: 'XAUUSDT', name: 'GOLD', tf: '15m', fresh: 3, preset: 'TUNED_GOLD', dp: 2 },
-  // paused at the user's request (2026-12-29): { sym: 'BTCUSDT', name: 'BITCOIN', tf: '15m', fresh: 3, preset: 'TUNED', dp: 0 },
+  // Bitcoin only while gold is shut for New Year 2027 (user's request); ends by itself when gold reopens. Year test: 15m 28% won, PF 1.02; 1h 62% won, PF 1.45.
+  { sym: 'BTCUSDT', name: 'BITCOIN', tf: '15m', fresh: 3, preset: 'TUNED', dp: 0, until: '2027-01-03T23:00:00Z', note: 'Weak chart: in a one-year test 28% of these won and it only broke even.' },
   { sym: 'XAUUSDT', name: 'GOLD', tf: '1h', fresh: 2, preset: 'TUNED_GOLD', dp: 2 },
-  // paused at the user's request (2026-12-29): { sym: 'BTCUSDT', name: 'BITCOIN', tf: '1h', fresh: 2, preset: 'TUNED', dp: 0 },
+  { sym: 'BTCUSDT', name: 'BITCOIN', tf: '1h', fresh: 2, preset: 'TUNED', dp: 0, until: '2027-01-03T23:00:00Z' },
 ];
 const BARS = 3000, HTF_BARS = 1000;
 const HTF = { '5m': '1h', '15m': '4h', '1h': '4h', '4h': '1d' };
@@ -79,10 +80,13 @@ async function loadBoth(w) {                              // both timeframes alw
   catch (e) { if (w.sym !== 'XAUUSDT') throw e; console.log(`${w.name}: ${e.message}, using the backup source`); return from('Gate'); }
 }
 // Gold trades Sun 18:00 – Fri 17:00 New York time with a break 17:00–18:00 (same rule as the page).
-const ny = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: 'numeric', hourCycle: 'h23' });
+// The trading day starts at 18:00 the evening before, so +6 h gives its date; 1 January and 25 December have no trading.
+const ny = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'numeric', day: 'numeric', hour: 'numeric', hourCycle: 'h23' });
 function marketClosed(sym, ms) {
   if (sym !== 'XAUUSDT') return false;
-  const p = Object.fromEntries(ny.formatToParts(new Date(ms)).map(x => [x.type, x.value])), h = +p.hour, d = p.weekday;
+  const parts = at => Object.fromEntries(ny.formatToParts(new Date(at)).map(x => [x.type, x.value]));
+  const p = parts(ms), s = parts(ms + 6 * 3600e3), h = +p.hour, d = p.weekday;
+  if ((s.month === '1' && s.day === '1') || (s.month === '12' && s.day === '25')) return true;
   return d === 'Sat' || (d === 'Sun' && h < 18) || (d === 'Fri' && h >= 17) || h === 17;
 }
 
@@ -118,7 +122,7 @@ async function flowLine(w, s) {
 
 // ---------- trade size (same sum as the page's Trade size box) ----------
 // EQUITY is an optional secret the user edits when their balance changes. It goes only into the push, never into the log.
-const RISK_PCT = 1, LOT_OZ = 100;
+const RISK_PCT = 1, LOT_UNITS = { XAUUSDT: 100, BTCUSDT: 1 };   // units in 1.00 lot (100 oz gold, 1 bitcoin)
 function readEquity(raw) {                               // null = not set, NaN = can't be read (so never guess)
   const t = (raw || '').trim().replace(/^\$\s*/, '');
   if (!t) return null;
@@ -126,8 +130,8 @@ function readEquity(raw) {                               // null = not set, NaN 
 }
 const EQUITY = readEquity(process.env.EQUITY);
 const usd = x => '$' + x.toFixed(2);
-function sizeLine(s, spread) {
-  const perLot = (s.risk + spread) * LOT_OZ, min = 0.01 * perLot;
+function sizeLine(s, spread, units) {
+  const perLot = (s.risk + spread) * units, min = 0.01 * perLot;
   if (EQUITY === null) return { title: '', line: `Loss at 0.01 lot: about ${usd(min)}` };
   if (Number.isNaN(EQUITY)) return { title: '', line: `Loss at 0.01 lot: about ${usd(min)}\n⚠️ Your saved equity can't be read. Save it as a plain number, like 1000` };
   const budget = EQUITY * RISK_PCT / 100, lots = Math.floor(budget / perLot * 100 + 1e-9) / 100;
@@ -156,6 +160,7 @@ function writeState(s) { fs.mkdirSync(path.dirname(STATE), { recursive: true });
   const state = readState(), errors = [], report = [];
   state.sent ||= {}; state.checked ||= {};
   for (const w of WATCH) {
+    if (w.until && Date.now() >= Date.parse(w.until)) continue;
     const id = `${w.sym}-${w.tf}`, sec = PA.TF_SECONDS[w.tf], now = Date.now() / 1000;
     const candle = Math.floor(now / sec) * sec;                       // start of the candle forming now
     if (!TEST && !DRY && state.checked[id] === candle) { console.log(`${id}: no new candle`); continue; }
@@ -168,10 +173,10 @@ function writeState(s) { fs.mkdirSync(path.dirname(STATE), { recursive: true });
       report.push(`${w.name} ${f(r.live)}: ${s ? (s.dir === 1 ? 'BUY' : 'SELL') : 'WAIT'} (${w.tf} ${T(r.trend)}, ${HTF[w.tf]} ${T(r.htf)})`);
       if (s && state.sent[id] !== s.t) {
         const mins = Math.max(0, Math.round((now - s.t - sec) / 60)), side = s.dir === 1 ? 'BUY' : 'SELL';
-        const gold = w.sym === 'XAUUSDT', size = gold ? sizeLine(s, MARKETS[w.sym].spread) : null, wide = s.risk > 30 && gold ? '\n⚠️ WIDE STOP' : '';
-        await push(`${side} ${w.name} ${w.tf} ~${f(s.entry)}${size ? size.title : ''}`,
-          `${size ? size.line + '\n' : ''}SL ${f(s.sl)} | TP1 ${f(s.tp)} | TP2 ${f(s.tp2)}\nFrom YOUR entry: SL ${f(Math.abs(s.entry - s.sl))} away, TP1 ${f(Math.abs(s.tp - s.entry))} away, TP2 ${f(Math.abs(s.tp2 - s.entry))} away${wide}\nPrice now ${f(r.live)} | signal ${mins} min ago (${w.tf})\n${s.reason}${await flowLine(w, s)}` +
-          `${r.htf && r.htf !== s.dir ? `\nAgainst the ${HTF[w.tf]} trend: smaller size or skip.` : ''}\nOnly if price is still near the entry. Practise on demo.`,
+        const gold = w.sym === 'XAUUSDT', size = sizeLine(s, MARKETS[w.sym].spread, LOT_UNITS[w.sym]), wide = s.risk > 30 && gold ? '\n⚠️ WIDE STOP' : '';
+        await push(`${side} ${w.name} ${w.tf} ~${f(s.entry)}${size.title}`,
+          `${size.line}\nSL ${f(s.sl)} | TP1 ${f(s.tp)} | TP2 ${f(s.tp2)}\nFrom YOUR entry: SL ${f(Math.abs(s.entry - s.sl))} away, TP1 ${f(Math.abs(s.tp - s.entry))} away, TP2 ${f(Math.abs(s.tp2 - s.entry))} away${wide}\nPrice now ${f(r.live)} | signal ${mins} min ago (${w.tf})\n${s.reason}${await flowLine(w, s)}` +
+          `${r.htf && r.htf !== s.dir ? `\nAgainst the ${HTF[w.tf]} trend: smaller size or skip.` : ''}${w.note ? '\n' + w.note : ''}\nOnly if price is still near the entry. Practise on demo.`,
           [s.dir === 1 ? 'green_circle' : 'red_circle'], 5, id);   // tap opens this market and timeframe
         state.sent[id] = s.t;
       }

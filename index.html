@@ -101,7 +101,7 @@
       <div><button id="capConnect">Connect</button> <button id="capDisconnect">Disconnect</button></div>
       <div id="capMsg" class="small" style="margin-top:6px"></div>
     </div>
-    <div class="card warn" id="goldNote" style="display:none">⚠️ This market is closed right now (weekend, or the daily break). The chart shows the last real candles; new ones appear when it reopens.</div>
+    <div class="card warn" id="goldNote" style="display:none">⚠️ This market is closed right now (weekend, holiday, or the daily break). The chart shows the last real candles; new ones appear when it reopens.</div>
     <div class="card" id="ideaCard"><h2>Trade idea</h2><div id="idea">Loading…</div></div>
     <div class="card" id="sizeCard"><h2>Trade size</h2>
       <div class="grid">
@@ -131,9 +131,9 @@ const TUNED = {
   '5m':  { swingLen: 5, impulse: 1.3, rr: 2, useZones: false, useBreakout: true, htfFilter: false,
            note: '5m: weak — lost money on BTC in the older data (PF 0.93). Small edge at best; the spread hurts most here. Not recommended.' },
   '15m': { swingLen: 3, impulse: 1.3, rr: 3, useZones: true, useBreakout: true, htfFilter: false,
-           note: '15m tuned: profitable on BTC and ETH, old and new data (PF 1.07–2.45), ~1 signal per 1–2 days. Win rate only ~30–50%: expect losing runs.' },
+           note: '15m: on a full year of Bitcoin only break-even (368 trades, 28% won at 3R, PF 1.02), with up to 13 losses in a row. Practise only.' },
   '1h':  { swingLen: 5, impulse: 1.3, rr: 1, useZones: false, useBreakout: true, htfFilter: true,
-           note: '1h tuned: profitable on BTC and ETH, old and new data (PF 1.19–2.89), win rate ~60%, but only ~1 signal every 5–6 days.' },
+           note: '1h: on a full year of Bitcoin 52 trades, 62% won, PF 1.45. About 1 signal every 5-6 days.' },
   '4h':  { swingLen: 2, impulse: 1.3, rr: 2, useZones: false, useBreakout: true, htfFilter: false,
            note: '4h tuned: most consistent (PF 1.29–1.74 on both markets, old and new data), but only ~1 signal every 10+ days.' },
 };
@@ -201,12 +201,14 @@ const tstr = t => { const d = new Date((t - TZ) * 1000); return d.toLocaleString
 // Real gold (and so Capital.com) trades Sun 18:00 – Fri 17:00 New York time, with a daily break 17:00–18:00.
 // The Binance gold contract keeps ticking through those hours, so its candles from then are dropped
 // to match what brokers show. A candle counts by the time it STARTS. Times are ms since epoch.
-const nyParts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: 'numeric', hourCycle: 'h23' });
+// The trading day starts at 18:00 the evening before, so +6 h gives its date; 1 January and 25 December have no trading.
+const nyParts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'numeric', day: 'numeric', hour: 'numeric', hourCycle: 'h23' });
 // US Tech 100 keeps the same weekly hours and daily break (US index futures hours).
 function marketClosedAt(sym, ms) {
   if (sym !== 'XAUUSDT' && sym !== 'US100') return false;
-  const p = Object.fromEntries(nyParts.formatToParts(new Date(ms)).map(x => [x.type, x.value]));
-  const h = +p.hour, d = p.weekday;
+  const parts = at => Object.fromEntries(nyParts.formatToParts(new Date(at)).map(x => [x.type, x.value]));
+  const p = parts(ms), s = parts(ms + 6 * 3600e3), h = +p.hour, d = p.weekday;
+  if ((s.month === '1' && s.day === '1') || (s.month === '12' && s.day === '25')) return true;
   if (d === 'Sat') return true;
   if (d === 'Sun') return h < 18;
   if (d === 'Fri') return h >= 17;
@@ -730,7 +732,7 @@ window.addEventListener('pageshow', refreshIfStale);
 setInterval(refreshIfStale, 20000);
 // Auto-update: browsers keep an old copy of this page for a while. version.txt is checked without cache;
 // if a newer version is online, the page reloads itself with a fresh URL so the new copy is fetched.
-const APP_VERSION = '2027-01-01d';
+const APP_VERSION = '2027-01-01e';
 async function checkVersion() {
   try {
     const r = await fetch('version.txt?' + Date.now(), { cache: 'no-store' });
