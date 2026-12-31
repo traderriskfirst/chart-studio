@@ -26,6 +26,7 @@ jobs:
       - run: node alerts.js
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          EQUITY: ${{ secrets.EQUITY }}
           TEST: ${{ inputs.test || false }}
       - uses: actions/cache/save@v6
         if: always() && hashFiles('state/alerts.json') != ''
