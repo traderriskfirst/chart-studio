@@ -194,7 +194,7 @@ function applyPreset() {
   $('tuneNote').textContent = p.note;
 }
 const fmt = p => p == null ? '—' : p.toLocaleString('en-US', { minimumFractionDigits: MARKETS[S.sym].dp, maximumFractionDigits: MARKETS[S.sym].dp });
-const tstr = t => { const d = new Date((t - TZ) * 1000); return d.toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }); };
+const tstr = t => { const d = new Date((t - TZ) * 1000); return d.toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
 
 // ---------- data ----------
 // Real gold (and so Capital.com) trades Sun 18:00 – Fri 17:00 New York time, with a daily break 17:00–18:00.
@@ -711,7 +711,7 @@ window.addEventListener('pageshow', refreshIfStale);
 setInterval(refreshIfStale, 20000);
 // Auto-update: browsers keep an old copy of this page for a while. version.txt is checked without cache;
 // if a newer version is online, the page reloads itself with a fresh URL so the new copy is fetched.
-const APP_VERSION = '2027-01-01b';
+const APP_VERSION = '2027-01-01c';
 async function checkVersion() {
   try {
     const r = await fetch('version.txt?' + Date.now(), { cache: 'no-store' });
