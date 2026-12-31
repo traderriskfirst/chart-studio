@@ -1,7 +1,7 @@
 // Always-on signal alerts. Run by GitHub Actions (.github/workflows/alerts.yml), not by the web page.
 // Uses the page's own rules (analysis.js) and tuned settings (read from index.html), so alerts match the Trade idea box.
 // It only READS prices and sends a push through ntfy.sh. It never trades.
-// Secrets (GitHub > Settings > Secrets and variables > Actions): only NTFY_TOPIC. Prices are public, no broker login is used.
+// Secrets (GitHub > Settings > Secrets and variables > Actions): NTFY_TOPIC, and optionally EQUITY for the lot size. Prices are public, no broker login is used.
 // This repository and its logs are public: never print secrets, the topic, or account details.
 const fs = require('fs');
 const path = require('path');
@@ -116,6 +116,26 @@ async function flowLine(w, s) {
   } catch (e) { return ''; }
 }
 
+// ---------- trade size (same sum as the page's Trade size box) ----------
+// EQUITY is an optional secret the user edits when their balance changes. It goes only into the push, never into the log.
+const RISK_PCT = 1, LOT_OZ = 100;
+function readEquity(raw) {                               // null = not set, NaN = can't be read (so never guess)
+  const t = (raw || '').trim().replace(/^\$\s*/, '');
+  if (!t) return null;
+  return /^(\d+|\d{1,3}(,\d{3})+)(\.\d+)?$/.test(t) && +t.replace(/,/g, '') > 0 ? +t.replace(/,/g, '') : NaN;
+}
+const EQUITY = readEquity(process.env.EQUITY);
+const usd = x => '$' + x.toFixed(2);
+function sizeLine(s, spread) {
+  const perLot = (s.risk + spread) * LOT_OZ, min = 0.01 * perLot;
+  if (EQUITY === null) return { title: '', line: `Loss at 0.01 lot: about ${usd(min)}` };
+  if (Number.isNaN(EQUITY)) return { title: '', line: `Loss at 0.01 lot: about ${usd(min)}\n⚠️ Your saved equity can't be read. Save it as a plain number, like 1000` };
+  const budget = EQUITY * RISK_PCT / 100, lots = Math.floor(budget / perLot * 100 + 1e-9) / 100;
+  return lots >= 0.01
+    ? { title: ` | ${lots.toFixed(2)} lot`, line: `YOUR SIZE: ${lots.toFixed(2)} lot max, about ${usd(lots * perLot)} loss if SL hits` }
+    : { title: ' | SKIP: too big', line: `⛔ SKIP: even 0.01 lot could lose about ${usd(min)} (${(100 * min / EQUITY).toFixed(1)}% of your equity). Your limit is ${usd(budget)}` };
+}
+
 // ---------- push ----------
 async function push(title, message, tags, priority = 4, view = '') {
   if (DRY) { console.log(`[dry run] ${title}\n${message}`); return; }
@@ -148,9 +168,9 @@ function writeState(s) { fs.mkdirSync(path.dirname(STATE), { recursive: true });
       report.push(`${w.name} ${f(r.live)}: ${s ? (s.dir === 1 ? 'BUY' : 'SELL') : 'WAIT'} (${w.tf} ${T(r.trend)}, ${HTF[w.tf]} ${T(r.htf)})`);
       if (s && state.sent[id] !== s.t) {
         const mins = Math.max(0, Math.round((now - s.t - sec) / 60)), side = s.dir === 1 ? 'BUY' : 'SELL';
-        const gold = w.sym === 'XAUUSDT', stop = gold ? `\n${s.risk > 30 ? '⚠️ WIDE STOP' : 'Stop'}: ${s.risk.toFixed(0)} points, about $${s.risk.toFixed(0)} loss at 0.01 lot (if 0.01 lot = 1 oz)` : '';
-        await push(`${side} ${w.name} ${w.tf} ~${f(s.entry)}`,
-          `SL ${f(s.sl)} | TP1 ${f(s.tp)} | TP2 ${f(s.tp2)}\nFrom YOUR entry: SL ${f(Math.abs(s.entry - s.sl))} away, TP1 ${f(Math.abs(s.tp - s.entry))} away, TP2 ${f(Math.abs(s.tp2 - s.entry))} away${stop}\nPrice now ${f(r.live)} | signal ${mins} min ago (${w.tf})\n${s.reason}${await flowLine(w, s)}` +
+        const gold = w.sym === 'XAUUSDT', size = gold ? sizeLine(s, MARKETS[w.sym].spread) : null, wide = s.risk > 30 && gold ? '\n⚠️ WIDE STOP' : '';
+        await push(`${side} ${w.name} ${w.tf} ~${f(s.entry)}${size ? size.title : ''}`,
+          `${size ? size.line + '\n' : ''}SL ${f(s.sl)} | TP1 ${f(s.tp)} | TP2 ${f(s.tp2)}\nFrom YOUR entry: SL ${f(Math.abs(s.entry - s.sl))} away, TP1 ${f(Math.abs(s.tp - s.entry))} away, TP2 ${f(Math.abs(s.tp2 - s.entry))} away${wide}\nPrice now ${f(r.live)} | signal ${mins} min ago (${w.tf})\n${s.reason}${await flowLine(w, s)}` +
           `${r.htf && r.htf !== s.dir ? `\nAgainst the ${HTF[w.tf]} trend: smaller size or skip.` : ''}\nOnly if price is still near the entry. Practise on demo.`,
           [s.dir === 1 ? 'green_circle' : 'red_circle'], 5, id);   // tap opens this market and timeframe
         state.sent[id] = s.t;
@@ -159,7 +179,7 @@ function writeState(s) { fs.mkdirSync(path.dirname(STATE), { recursive: true });
     } catch (e) { errors.push(e.message); console.log(`${id}: ${e.message}`); }
   }
   if (TEST) {
-    await push('Chart Studio alerts: test', [...report, ...errors.map(e => 'Problem: ' + e)].join('\n'), ['white_check_mark'], 4);
+    await push('Chart Studio alerts: test', [...report, EQUITY === null ? 'Lot size: off (no equity saved yet)' : Number.isNaN(EQUITY) ? 'Lot size: your saved equity can\'t be read. Save a plain number, like 1000' : `Lot size: on, risking up to ${usd(EQUITY * RISK_PCT / 100)} per trade (${RISK_PCT}%)`, ...errors.map(e => 'Problem: ' + e)].join('\n'), ['white_check_mark'], 4);
     if (errors.length) process.exitCode = 1;
   } else if (errors.length && !DRY) {
     // tell the phone about a breakage at most twice a day, and only when it lasts
