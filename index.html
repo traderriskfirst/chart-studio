@@ -40,6 +40,8 @@
   .stats { display:grid; grid-template-columns:1fr 1fr; gap:4px 12px; }
   .stats div span { float:right; font-weight:600; }
   .warn { color:var(--amber); font-size:12px; }
+  #sizeCard .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px; }
+  #sizeCard label { display:block; } #sizeCard input, #sizeCard select { width:100%; margin-top:2px; }
   #capCard label { display:block; margin:6px 0; }
   #capCard input[type=email], #capCard input[type=password] { width:100%; margin-top:2px; }
   #capCard label.inline { display:flex; }
@@ -100,6 +102,15 @@
     </div>
     <div class="card warn" id="goldNote" style="display:none">⚠️ This market is closed right now (weekend, or the daily break). The chart shows the last real candles; new ones appear when it reopens.</div>
     <div class="card" id="ideaCard"><h2>Trade idea</h2><div id="idea">Loading…</div></div>
+    <div class="card" id="sizeCard"><h2>Trade size</h2>
+      <div class="grid">
+        <label>Your equity ($) <input id="szEquity" type="number" inputmode="decimal" min="0" step="any" placeholder="e.g. 1000"></label>
+        <label>Risk per trade <select id="szRisk"><option value="0.5">0.5%</option><option value="1" selected>1%</option><option value="2">2%</option></select></label>
+        <label>Stop distance (points) <input id="szStop" type="number" inputmode="decimal" min="0" step="any"></label>
+        <label>1.00 lot = units (oz) <input id="szUnits" type="number" inputmode="decimal" min="0" step="any"></label>
+      </div>
+      <div id="sizeOut"></div>
+    </div>
     <div class="card"><h2>Structure</h2><div id="structure"></div></div>
     <div class="card"><h2>Backtest (same rules, this history)</h2><div id="tuneNote" class="small"></div><div id="bt"></div></div>
     <div class="card"><h2>Recent signals</h2><div id="trades"></div></div>
@@ -111,7 +122,7 @@
   </aside>
 </main>
 
-<script src="analysis.js?v=5"></script>
+<script src="analysis.js?v=6"></script>
 <script>
 // ---------- settings ----------
 // Tuned with tuning/tune.js on Binance BTC + ETH history: chosen on the older 60%, checked on the newer 40%.
@@ -356,6 +367,56 @@ function flowTxt(x) {
   return `<span class="buy">${buy}% buyers</span> / <span class="sell">${100 - buy}% sellers</span>`;
 }
 
+// ---------- trade size ----------
+// Arithmetic only: lots = money at risk / (loss of 1 lot at the stop, spread included), rounded DOWN to 0.01.
+// Equity stays in this browser; nothing is sent anywhere.
+const LOT_UNITS = { XAUUSDT: 100, BTCUSDT: 1, ETHUSDT: 1, US100: 1 };
+const SZ = (() => { try { return JSON.parse(localStorage.getItem('sizing')) || {}; } catch (e) { return {}; } })();
+SZ.units = SZ.units || {};
+let szSym = null, szIdea = null;
+function calcSize(equity, riskPct, stop, spread, units) {
+  const budget = equity * riskPct / 100, perLot = (stop + spread) * units;
+  const lots = Math.floor(budget / perLot * 100 + 1e-9) / 100;
+  return { budget, lots, loss: lots * perLot, minLoss: 0.01 * perLot, needEquity: 0.01 * perLot / (riskPct / 100) };
+}
+const money = x => '$' + x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function renderSize() {
+  if (szSym !== S.sym) {   // another market: its own lot size, and no leftover stop
+    szSym = S.sym; $('szStop').value = ''; $('szUnits').value = SZ.units[S.sym] || LOT_UNITS[S.sym];
+  }
+  const typed = +$('szStop').value, stop = typed > 0 ? typed : szIdea ? szIdea.risk : 0;
+  $('szStop').placeholder = szIdea ? szIdea.risk.toFixed(MARKETS[S.sym].dp) + ' (signal)' : 'from the alert';
+  const equity = +$('szEquity').value, pct = +$('szRisk').value, units = +$('szUnits').value, spread = opts().spread;
+  let h;
+  if (!(equity > 0)) h = '<div class="small">Type your equity to see the lot size.</div>';
+  else if (!(units > 0)) h = '<div class="warn">Type how many units 1.00 lot is (MT5: symbol → Specification → Contract size).</div>';
+  else if (!(stop > 0)) h = `<div class="small">Most to lose on one trade: <b>${money(equity * pct / 100)}</b>. No fresh signal now, so type the SL distance from your phone alert.</div>`;
+  else {
+    const r = calcSize(equity, pct, stop, spread, units);
+    if (r.lots >= 0.01) {
+      h = `<div class="big">${r.lots.toFixed(2)} lot maximum</div>
+        <div>If SL hits: <b class="sell">about −${money(r.loss)}</b> (${(100 * r.loss / equity).toFixed(1)}% of equity)</div>`;
+    } else {
+      h = `<div class="big sell">⛔ SKIP: too big for this equity</div>
+        <div>Even 0.01 lot would lose about <b class="sell">${money(r.minLoss)}</b> (${(100 * r.minLoss / equity).toFixed(1)}% of equity). Your limit is ${money(r.budget)}.</div>
+        <div class="small">At ${pct}% risk, this stop needs at least ${money(r.needEquity)} equity.</div>`;
+    }
+    h += `<div class="small">Stop ${fmt(stop)} points${typed > 0 ? ' (typed by you)' : ' (from the signal)'} + spread ${spread}.</div>`;
+  }
+  if (equity > 0) h += `<div class="warn" style="margin-top:6px">Stop for the day if you are down ${money(3 * equity * pct / 100)} (3 full losses). One trade at a time.</div>`;
+  h += '<div class="small" style="margin-top:6px">Check the contract size in MT5. Assumes a USD account; margin, fees and slippage are not included. Your equity is saved only on this device.</div>';
+  $('sizeOut').innerHTML = h;
+}
+function saveSize() {
+  SZ.equity = $('szEquity').value; SZ.risk = $('szRisk').value;
+  if (szSym && +$('szUnits').value > 0) SZ.units[szSym] = +$('szUnits').value;
+  try { localStorage.setItem('sizing', JSON.stringify(SZ)); } catch (e) {}
+  renderSize();
+}
+if (SZ.equity) $('szEquity').value = SZ.equity;
+if (SZ.risk) $('szRisk').value = SZ.risk;
+for (const id of ['szEquity', 'szRisk', 'szStop', 'szUnits']) $(id).oninput = saveSize;
+
 // ---------- side panel ----------
 const trendTxt = t => t === 1 ? '<span class="buy">UP ▲</span>' : t === -1 ? '<span class="sell">DOWN ▼</span>' : '<span class="wait">unclear</span>';
 
@@ -436,6 +497,7 @@ function renderPanel() {
   }
   $('idea').innerHTML = html;
   setIdeaLines(open);
+  szIdea = open; renderSize();
 
   // structure
   const lastPivots = res.pivots.slice(-6).map(p => `${p.label} ${fmt(p.p)}`).join(' → ');
@@ -515,7 +577,7 @@ async function load() {
   const token = S.loadToken = (S.loadToken || 0) + 1;   // a newer load (quick market switch) wins
   setStatus('Loading history…', false);
   // clear the old market at once so nothing stale is drawn while the new one loads
-  S.res = null; S.bars = []; series.setData([]); series.setMarkers([]); setIdeaLines(null);
+  S.res = null; S.bars = []; series.setData([]); series.setMarkers([]); setIdeaLines(null); szIdea = null; renderSize();
   $('loading').textContent = useCapital(S.sym) ? 'Loading Capital.com prices…' : 'Loading prices…';
   $('loading').style.display = 'flex';
   $('idea').innerHTML = '<div class="small">Loading ' + $('sym').selectedOptions[0].text + '…</div>';
@@ -649,7 +711,7 @@ window.addEventListener('pageshow', refreshIfStale);
 setInterval(refreshIfStale, 20000);
 // Auto-update: browsers keep an old copy of this page for a while. version.txt is checked without cache;
 // if a newer version is online, the page reloads itself with a fresh URL so the new copy is fetched.
-const APP_VERSION = '2027-01-01a';
+const APP_VERSION = '2027-01-01b';
 async function checkVersion() {
   try {
     const r = await fetch('version.txt?' + Date.now(), { cache: 'no-store' });
