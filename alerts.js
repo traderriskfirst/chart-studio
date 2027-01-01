@@ -32,6 +32,7 @@ function grab(name) {
 const MARKETS = grab('MARKETS');
 
 const get = (url, opt = {}) => fetch(url, { ...opt, signal: AbortSignal.timeout(20000) });
+const START = Date.now();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ---------- prices (public, no key) ----------
@@ -60,7 +61,7 @@ async function okxGold(tf, total) {                      // Gold: OKX XAU contra
   return [...seen.values()].sort((x, y) => x.t - y.t).slice(-total);
 }
 async function gateGold(tf, total) {                     // backup for gold
-  const sec = PA.TF_SECONDS[tf], seen = new Map();
+  const sec = PA.TF_SECONDS[tf] || 60, seen = new Map();
   let to = Math.floor(Date.now() / 1000);
   while (seen.size < total) {
     const d = await j(`https://api.gateio.ws/api/v4/futures/usdt/candlesticks?contract=XAU_USDT&interval=${tf}&from=${to - 999 * sec}&to=${to}`, 'Gate');
@@ -76,7 +77,7 @@ async function load(w, tf, n, src) {
   return b.filter(x => !marketClosed(w.sym, x.t * 1000));   // the page drops closed-hour gold candles too
 }
 async function loadBoth(w) {                              // both timeframes always come from the same source
-  const from = async src => [await load(w, w.tf, BARS, src), await load(w, HTF[w.tf], HTF_BARS, src)];
+  const from = async src => [await load(w, w.tf, BARS, src), await load(w, HTF[w.tf], HTF_BARS, src), src];
   try { return await from('OKX'); }
   catch (e) { if (w.sym !== 'XAUUSDT') throw e; console.log(`${w.name}: ${e.message}, using the backup source`); return from('Gate'); }
 }
@@ -145,6 +146,51 @@ function sizeLine(s, spread, units) {
     : { title: ' | SKIP: too big', line: `⛔ SKIP: even 0.01 lot could lose about ${usd(min)} (${(100 * min / EQUITY).toFixed(1)}% of your equity). Your limit is ${usd(budget)}` };
 }
 
+// ---------- move SL to break-even ----------
+// After an alert is sent, its trade is followed until the SL or TP2 is touched. One message goes out when the profit
+// reaches BE_AT x the SL distance. One-year test (2027-01-02), gold 15m: 0.8 was best, net +14.8R against +12.0R without
+// moving at TP1, and +35.2R against +17.3R at TP2; moving earlier cut winners short. Bitcoin needs more room (1.5).
+const BE_AT = { XAUUSDT: 0.8, BTCUSDT: 1.5 }, FOLLOW_DAYS = 5;
+const beLevel = t => t.entry + t.dir * BE_AT[t.sym] * t.risk;
+// Walks the candles after t.seen in order. Returns 'end' (SL or TP2 touched first), 'move' or null, and updates t.
+function follow(t, bars, now) {
+  for (const x of bars) {
+    if (x.t < t.seen) continue;
+    if (t.dir === 1 ? x.l <= t.sl : x.h >= t.sl) return 'end';
+    const best = t.dir === 1 ? x.h : x.l;
+    if ((best - beLevel(t)) * t.dir >= 0) t.touched = true;
+    if ((best - t.tp) * t.dir >= 0) t.tp1 = true;
+    if (!t.touched) continue;
+    if ((best - t.tp2) * t.dir >= 0) return 'end';
+  }
+  if (bars.length) t.seen = Math.max(t.seen, bars[bars.length - 1].t);     // the forming candle is read again next time
+  if (now - t.from > FOLLOW_DAYS * 86400) return 'end';
+  // price must still be well in profit, otherwise a stop at the entry would be hit at once
+  return t.touched && bars.length && (bars[bars.length - 1].c - t.entry) * t.dir >= 0.4 * t.risk ? 'move' : null;
+}
+async function followTrades(state, errors) {
+  const left = [];
+  for (const t of state.open) {
+    const w = WATCH.find(x => x.sym === t.sym && x.tf === t.tf), now = Date.now() / 1000;
+    if (!w) continue;
+    if (marketClosed(t.sym, now * 1000)) { left.push(t); continue; }
+    try {
+      const bars = await load(w, now - t.seen < 290 * 60 ? '1m' : '15m', 300, t.src), got = follow(t, bars, now);
+      if (got === 'move') {
+        const f = p => p.toLocaleString('en-US', { minimumFractionDigits: w.dp, maximumFractionDigits: w.dp });
+        const live = bars[bars.length - 1].c, up = (live - t.entry) * t.dir, side = t.dir === 1 ? 'BUY' : 'SELL', toGo = (t.tp - live) * t.dir;
+        await push(`MOVE SL to break-even: ${w.name} ${w.tf} ${side}`,
+          `In profit by ${f(up)} points. Price now ${f(live)}\nMove your SL to YOUR entry price (the signal's was ${f(t.entry)}). If price turns back, you get out at about zero.\n` +
+          `${t.tp1 || toGo <= 0 ? `TP1 ${f(t.tp)} was reached: take the profit, or hold for TP2 ${f(t.tp2)}` : `TP1 ${f(t.tp)} is ${f(toGo)} away, TP2 ${f(t.tp2)}`}\nOnly if you took this trade. A sudden jump can still close it a little below zero.`,
+          ['shield'], 5, `${t.sym}-${t.tf}`);
+        console.log(`${t.sym}-${t.tf}: break-even message sent`);
+      } else if (got === 'end') console.log(`${t.sym}-${t.tf}: trade finished, no longer followed`);
+      else left.push(t);
+    } catch (e) { left.push(t); errors.push(e.message); console.log(`following ${t.sym}-${t.tf}: ${e.message}`); }
+  }
+  state.open = left;
+}
+
 // ---------- push ----------
 async function push(title, message, tags, priority = 4, view = '') {
   if (DRY) { console.log(`[dry run] ${title}\n${message}`); return; }
@@ -162,16 +208,17 @@ function writeState(s) { fs.mkdirSync(path.dirname(STATE), { recursive: true });
     if (TEST) process.exitCode = 1;
     return;
   }
-  const state = readState(), errors = [], report = [];
-  state.sent ||= {}; state.checked ||= {};
-  for (const w of WATCH) {
+  const state = readState(), report = [];
+  let errors = [];
+  state.sent ||= {}; state.checked ||= {}; state.open ||= [];
+  const pass = async () => { for (const w of WATCH) {
     if (w.until && Date.now() >= Date.parse(w.until)) continue;
     const id = `${w.sym}-${w.tf}`, sec = PA.TF_SECONDS[w.tf], now = Date.now() / 1000;
     const candle = Math.floor(now / sec) * sec;                       // start of the candle forming now
-    if (!TEST && !DRY && state.checked[id] === candle) { console.log(`${id}: no new candle`); continue; }
+    if (!TEST && !DRY && (state.checked[id] === candle || now - candle < 15)) continue;   // nothing new, or the candle closed only just now
     if (!TEST && !DRY && marketClosed(w.sym, now * 1000)) { console.log(`${id}: market closed`); continue; }
     try {
-      const [bars, hbars] = await loadBoth(w);
+      const [bars, hbars, src] = await loadBoth(w);
       const r = latestSignal(w, bars, hbars, now), s = r.sig, f = p => p.toLocaleString('en-US', { minimumFractionDigits: w.dp, maximumFractionDigits: w.dp });
       const T = t => (t === 1 ? 'up' : t === -1 ? 'down' : 'unclear');
       console.log(`${id}: ${bars.length} candles, ${w.tf} ${T(r.trend)}, ${HTF[w.tf]} ${T(r.htf)}, ${s ? (s.dir === 1 ? 'BUY' : 'SELL') : 'WAIT'}`);
@@ -182,12 +229,24 @@ function writeState(s) { fs.mkdirSync(path.dirname(STATE), { recursive: true });
         const lesson = r.gap ? `⚠️ LESSON: unfilled price gap ${f(r.gap.bot)}-${f(r.gap.top)} between entry and SL. In a one-year test ${extras.LESSON.withGap}% of these won, the others ${extras.LESSON.without}%. Better to skip.\n` : '';
         await push(`${r.gap ? '⚠️ ' : ''}${side} ${w.name} ${w.tf} ~${f(s.entry)}${size.title}`,
           `${lesson}${size.line}\nSL ${f(s.sl)} | TP1 ${f(s.tp)} | TP2 ${f(s.tp2)}\nFrom YOUR entry: SL ${f(Math.abs(s.entry - s.sl))} away, TP1 ${f(Math.abs(s.tp - s.entry))} away, TP2 ${f(Math.abs(s.tp2 - s.entry))} away${wide}\nPrice now ${f(r.live)} | signal ${mins} min ago (${w.tf})\n${s.reason}${await flowLine(w, s)}` +
-          `${r.htf && r.htf !== s.dir ? `\nAgainst the ${HTF[w.tf]} trend: smaller size or skip.` : ''}${w.note ? '\n' + w.note : ''}\nOnly if price is still near the entry. Practise on demo.`,
+          `${r.htf && r.htf !== s.dir ? `\nAgainst the ${HTF[w.tf]} trend: smaller size or skip.` : ''}${w.note ? '\n' + w.note : ''}\nAt about ${f(beLevel({ ...s, sym: w.sym }))} you get a message to move SL to break-even.\nOnly if price is still near the entry. Practise on demo.`,
           [s.dir === 1 ? 'green_circle' : 'red_circle'], 5, id);   // tap opens this market and timeframe
         state.sent[id] = s.t;
+        state.open.push({ sym: w.sym, tf: w.tf, src, dir: s.dir, entry: s.entry, sl: s.sl, tp: s.tp, tp2: s.tp2, risk: s.risk, from: now, seen: Math.floor(now / 60) * 60 });
       }
       state.checked[id] = candle;                                     // only after success, so a failure is retried
     } catch (e) { errors.push(e.message); console.log(`${id}: ${e.message}`); }
+  } };
+  await pass();
+  if (!DRY) {
+    await followTrades(state, errors);
+    // While a trade is open, stay and look once a minute until the next timer run; new candles are still checked.
+    const until = START + 13 * 60e3;
+    while (!TEST && state.open.length && state.open.some(t => !marketClosed(t.sym, Date.now())) && Date.now() + 60e3 < until) {
+      writeState(state); await sleep(60e3);
+      errors = [];                                                    // only the newest look decides whether something is broken
+      await pass(); await followTrades(state, errors);
+    }
   }
   if (TEST) {
     await push('Chart Studio alerts: test', [...report, EQUITY === null ? 'Lot size: off (no equity saved yet)' : Number.isNaN(EQUITY) ? 'Lot size: your saved equity can\'t be read. Save a plain number, like 1000' : `Lot size: on, risking up to ${usd(EQUITY * RISK_PCT / 100)} per trade (${RISK_PCT}%)`, ...errors.map(e => 'Problem: ' + e)].join('\n'), ['white_check_mark'], 4);
