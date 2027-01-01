@@ -24,6 +24,10 @@
   #chartWrap { position:relative; flex:1; min-width:0; }
   #chart { position:absolute; inset:0; }
   #overlay { position:absolute; inset:0; pointer-events:none; z-index:5; }
+  #layers { position:absolute; left:6px; top:6px; right:80px; z-index:5; display:flex; flex-wrap:wrap; gap:4px; pointer-events:none; }
+  #layers button { pointer-events:auto; font-size:11px; padding:3px 7px; background:rgba(22,26,33,.85); color:var(--dim); }
+  #layers button.on { color:var(--text); border-color:var(--blue); }
+  #htfBadge { width:100%; font-size:12px; font-weight:600; text-shadow:0 0 4px #000, 0 0 4px #000; }
   #loading { position:absolute; inset:0; z-index:6; display:flex; align-items:center; justify-content:center; text-align:center; padding:20px; color:var(--dim); background:rgba(15,17,21,.85); font-size:15px; }
   aside { width:360px; overflow-y:auto; border-left:1px solid var(--line); background:var(--panel); padding:10px; display:flex; flex-direction:column; gap:10px; }
   .card { border:1px solid var(--line); border-radius:8px; padding:10px; background:#12151b; }
@@ -87,7 +91,7 @@
   <span id="status"><span class="dot" id="dot"></span><span id="statusText">Loading…</span></span>
 </header>
 <main>
-  <div id="chartWrap"><div id="chart"></div><canvas id="overlay"></canvas><div id="loading">Loading prices…</div></div>
+  <div id="chartWrap"><div id="chart"></div><canvas id="overlay"></canvas><div id="layers"></div><div id="loading">Loading prices…</div></div>
   <aside>
     <div class="card" id="capCard" style="display:none">
       <h2>Capital.com prices</h2>
@@ -124,6 +128,7 @@
 </main>
 
 <script src="analysis.js?v=6"></script>
+<script src="extras.js?v=1"></script>
 <script>
 // ---------- settings ----------
 // Tuned with tuning/tune.js on Binance BTC + ETH history: chosen on the older 60%, checked on the newer 40%.
@@ -293,6 +298,24 @@ const chart = LightweightCharts.createChart($('chart'), {
 const series = chart.addCandlestickSeries({ upColor: '#26a69a', downColor: '#ef5350', borderVisible: false, wickUpColor: '#26a69a', wickDownColor: '#ef5350' });
 const canvas = $('overlay'), ctx = canvas.getContext('2d');
 
+// ---------- chart layers (on/off buttons on the chart) ----------
+const LAYERS = { zones: 'Zones', bos: 'BOS', sweep: 'Sweep', fvg: 'FVG', ote: 'OTE', swings: 'Swings', htf: 'Big trend' };
+const SHOW = (() => { const d = {}; for (const k in LAYERS) d[k] = true; try { Object.assign(d, JSON.parse(localStorage.getItem('layers')) || {}); } catch (e) {} return d; })();
+for (const k in LAYERS) {
+  const btn = document.createElement('button');
+  btn.textContent = LAYERS[k]; btn.title = 'Show or hide on the chart';
+  const paint = () => { btn.className = SHOW[k] ? 'on' : ''; btn.setAttribute('aria-pressed', SHOW[k]); };
+  btn.onclick = () => { SHOW[k] = !SHOW[k]; try { localStorage.setItem('layers', JSON.stringify(SHOW)); } catch (e) {} paint(); renderBadge(); if (S.res) setMarkers(); };
+  paint(); $('layers').appendChild(btn);
+}
+{ const d = document.createElement('div'); d.id = 'htfBadge'; $('layers').appendChild(d); }
+function renderBadge() {
+  $('htfBadge').innerHTML = SHOW.htf && S.res ? `${HTF[S.tf]} trend: ${trendTxt(S.htfTrend)} &nbsp; ${S.tf} trend: ${trendTxt(S.res.trend)}` : '';
+}
+// the gaps still open, nearest to the price first
+const openFvgs = (dir, n) => { const last = closedBars().slice(-1)[0].c;
+  return S.ex.fvgs.filter(g => g.endI == null && g.dir === dir).sort((a, c) => Math.abs((a.top + a.bot) / 2 - last) - Math.abs((c.top + c.bot) / 2 - last)).slice(0, n); };
+
 function drawOverlay() {
   const wrap = $('chartWrap'), dpr = window.devicePixelRatio || 1;
   const W = wrap.clientWidth, H = wrap.clientHeight;
@@ -307,7 +330,7 @@ function drawOverlay() {
   ctx.save(); ctx.beginPath(); ctx.rect(0, 0, plotW, H); ctx.clip();
 
   // supply & demand zones
-  for (const z of visibleZones()) {
+  if (SHOW.zones) for (const z of visibleZones()) {
     const x1 = x(z.i) ?? 0, x2 = z.endI != null ? (x(z.endI) ?? plotW) : plotW;
     const y1 = y(z.top), y2 = y(z.bot);
     if (y1 == null || y2 == null) continue;
@@ -322,12 +345,43 @@ function drawOverlay() {
 
   // BOS / CHoCH lines
   ctx.font = '10px system-ui';
-  for (const e of res.bos.slice(-12)) {
+  if (SHOW.bos) for (const e of res.bos.slice(-12)) {
     const x1 = x(e.fromI), x2 = x(e.i), yy = y(e.level);
     if (x1 == null || x2 == null || yy == null) continue;
     ctx.strokeStyle = e.kind === 'CHoCH' ? '#f5b041' : (e.dir === 1 ? '#5b9cf5' : '#c678dd');
     ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(x1, yy); ctx.lineTo(x2, yy); ctx.stroke(); ctx.setLineDash([]);
     ctx.fillStyle = ctx.strokeStyle; ctx.fillText(e.kind, (x1 + x2) / 2 - 12, e.dir === 1 ? yy - 3 : yy + 11);
+  }
+
+  const ex = S.ex; if (!ex) { ctx.restore(); return; }
+  const xEnd = Math.min(plotW, (x(b.length - 1) ?? plotW) + 60);
+  // fair value gaps still open
+  if (SHOW.fvg) for (const g of [...openFvgs(1, 2), ...openFvgs(-1, 2)]) {
+    const x1 = x(g.i), y1 = y(g.top), y2 = y(g.bot);
+    if (x1 == null || y1 == null || y2 == null || xEnd <= x1) continue;
+    ctx.fillStyle = 'rgba(91,156,245,0.16)'; ctx.strokeStyle = 'rgba(91,156,245,0.55)';
+    ctx.fillRect(x1, y1, xEnd - x1, y2 - y1); ctx.strokeRect(x1, y1, xEnd - x1, y2 - y1);
+    ctx.fillStyle = '#5b9cf5'; ctx.fillText(g.dir === 1 ? 'FVG ▲' : 'FVG ▼', xEnd - 36, (y1 + y2) / 2 + 3);
+  }
+  // OTE area and 50% of the current leg
+  if (SHOW.ote && ex.leg) {
+    const g = ex.leg, x1 = x(g.i) ?? 0, y1 = y(g.oteTop), y2 = y(g.oteBot), yh = y(g.half);
+    if (y1 != null && y2 != null) {
+      ctx.fillStyle = 'rgba(245,176,65,0.10)'; ctx.strokeStyle = 'rgba(245,176,65,0.6)';
+      ctx.fillRect(x1, y1, plotW - x1, y2 - y1); ctx.strokeRect(x1, y1, plotW - x1, y2 - y1);
+      ctx.fillStyle = '#f5b041'; ctx.textAlign = 'right'; ctx.fillText('OTE 62–79%', plotW - 6, (y1 + y2) / 2 + 3); ctx.textAlign = 'left';
+    }
+    if (yh != null) {
+      ctx.strokeStyle = '#f5b041'; ctx.setLineDash([2, 4]); ctx.beginPath(); ctx.moveTo(x1, yh); ctx.lineTo(plotW, yh); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = '#f5b041'; ctx.textAlign = 'right'; ctx.fillText('50%', plotW - 84, yh - 3); ctx.textAlign = 'left';
+    }
+  }
+  // liquidity sweeps
+  if (SHOW.sweep) for (const w of ex.sweeps.slice(-6)) {
+    const x1 = x(w.fromI), x2 = x(w.i), yy = y(w.level), high = w.side === 'high', yw = y(high ? b[w.i].h : b[w.i].l);
+    if (x1 == null || x2 == null || yy == null || yw == null) continue;
+    ctx.strokeStyle = '#e5c07b'; ctx.setLineDash([1, 3]); ctx.beginPath(); ctx.moveTo(x1, yy); ctx.lineTo(x2, yy); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = '#e5c07b'; ctx.textAlign = 'center'; ctx.fillText('SWEEP', x2, high ? yw - 24 : yw + 32); ctx.textAlign = 'left';
   }
   ctx.restore();
 }
@@ -346,7 +400,7 @@ const closedBars = () => S.bars.filter(x => x.closed);
 function setMarkers() {
   const res = S.res, m = [];
   const from = closedBars().length - 600;
-  for (const p of res.pivots) if (p.i > from)
+  if (SHOW.swings) for (const p of res.pivots) if (p.i > from)
     m.push({ time: p.t, position: p.type === 'H' ? 'aboveBar' : 'belowBar', color: '#8a93a3', shape: 'circle', size: 0.2, text: p.label });
   for (const s of res.signals) if (s.i > from)
     m.push({ time: s.t, position: s.dir === 1 ? 'belowBar' : 'aboveBar', color: s.dir === 1 ? '#26a69a' : '#ef5350', shape: s.dir === 1 ? 'arrowUp' : 'arrowDown', size: 1.4, text: s.dir === 1 ? 'BUY' : 'SELL' });
@@ -514,6 +568,14 @@ function renderPanel() {
   setIdeaLines(open);
   szIdea = open; renderSize();
 
+  // extra reading (information only, never part of the signal)
+  const ex = S.ex, g = ex.leg, sw = ex.sweeps[ex.sweeps.length - 1], gaps = [...openFvgs(1, 1), ...openFvgs(-1, 1)];
+  const extraHtml = `
+    <div class="small">Last sweep: ${sw ? `${sw.side === 'high' ? 'above a high' : 'below a low'} at ${fmt(sw.level)}, ${tstr(b[sw.i].t)}` : '—'}</div>
+    <div class="small">Nearest open FVG: ${gaps.length ? gaps.map(z => `${z.dir === 1 ? '▲' : '▼'} ${fmt(z.bot)}–${fmt(z.top)}`).join(' · ') : '—'}</div>
+    <div class="small">${g ? `OTE ${fmt(g.oteBot)}–${fmt(g.oteTop)} · 50% at ${fmt(g.half)} (price is ${last.c > g.half ? 'above: expensive half' : 'below: cheap half'})` : 'OTE: —'}</div>
+    <div class="small">Sweeps, FVG and OTE help you read the chart. They are not tested and do not change the signals.</div>`;
+
   // structure
   const lastPivots = res.pivots.slice(-6).map(p => `${p.label} ${fmt(p.p)}`).join(' → ');
   const lastBos = res.bos[res.bos.length - 1];
@@ -524,7 +586,7 @@ function renderPanel() {
     <div class="row"><span>Last candle volume</span><b>${flowTxt(last)}</b></div>
     ${lastBos ? `<div class="small">Last ${lastBos.kind}: ${lastBos.dir === 1 ? 'up' : 'down'} through ${fmt(lastBos.level)} at ${tstr(b[lastBos.i].t)}</div>` : ''}
     <div class="small">Swings: ${lastPivots || '—'}</div>
-    <div class="small">Nearest demand: ${below ? fmt(below.bot) + '–' + fmt(below.top) : '—'} · supply: ${above ? fmt(above.bot) + '–' + fmt(above.top) : '—'}</div>`;
+    <div class="small">Nearest demand: ${below ? fmt(below.bot) + '–' + fmt(below.top) : '—'} · supply: ${above ? fmt(above.bot) + '–' + fmt(above.top) : '—'}</div>${extraHtml}`;
 
   // backtest
   const s = bt.stats, days = ((b[b.length - 1].t - b[0].t) / 86400).toFixed(1);
@@ -558,9 +620,10 @@ function recompute() {
   const b = closedBars(); if (b.length < 100) return;
   const o = opts();
   S.res = PA.analyze(b, o, S.htfAt, S.tf);
+  S.ex = extras(b, S.res.pivots, o.swingLen, PA.atrArr(b), PA.TF_SECONDS[S.tf]);
   S.bt = PA.backtest(b, S.res.signals, o.spread);
   if (Date.now() - (S.htfLoaded || 0) > 10 * 60e3) loadHtf().then(() => { if (S.htfChanged) recompute(); });
-  setMarkers(); renderPanel(); maybeAlert();
+  setMarkers(); renderPanel(); renderBadge(); maybeAlert();
 }
 
 function maybeAlert() {
@@ -598,7 +661,7 @@ async function load() {
   const token = S.loadToken = (S.loadToken || 0) + 1;   // a newer load (quick market switch) wins
   setStatus('Loading history…', false);
   // clear the old market at once so nothing stale is drawn while the new one loads
-  S.res = null; S.bars = []; series.setData([]); series.setMarkers([]); setIdeaLines(null); szIdea = null; renderSize();
+  S.res = null; S.ex = null; renderBadge(); S.bars = []; series.setData([]); series.setMarkers([]); setIdeaLines(null); szIdea = null; renderSize();
   $('loading').textContent = useCapital(S.sym) ? 'Loading Capital.com prices…' : 'Loading prices…';
   $('loading').style.display = 'flex';
   $('idea').innerHTML = '<div class="small">Loading ' + $('sym').selectedOptions[0].text + '…</div>';
@@ -732,7 +795,7 @@ window.addEventListener('pageshow', refreshIfStale);
 setInterval(refreshIfStale, 20000);
 // Auto-update: browsers keep an old copy of this page for a while. version.txt is checked without cache;
 // if a newer version is online, the page reloads itself with a fresh URL so the new copy is fetched.
-const APP_VERSION = '2027-01-01e';
+const APP_VERSION = '2027-01-01f';
 async function checkVersion() {
   try {
     const r = await fetch('version.txt?' + Date.now(), { cache: 'no-store' });
