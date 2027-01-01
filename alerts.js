@@ -148,10 +148,10 @@ function sizeLine(s, spread, units) {
 
 // ---------- move SL to break-even ----------
 // After an alert is sent, its trade is followed until the SL or TP2 is touched. One message goes out when the profit
-// reaches BE_AT x the SL distance. One-year test (2027-01-02), gold 15m: 0.8 was best, net +14.8R against +12.0R without
-// moving at TP1, and +35.2R against +17.3R at TP2; moving earlier cut winners short. Bitcoin needs more room (1.5).
-const BE_AT = { XAUUSDT: 0.8, BTCUSDT: 1.5 }, FOLLOW_DAYS = 5;
-const beLevel = t => t.entry + t.dir * BE_AT[t.sym] * t.risk;
+// reaches BE_AT x the SL distance: half way to TP1, or 40% for gold 1h. The user chose half way for gold 15m (2027-01-02),
+// preferring fewer losses: in the one-year test at TP1 it made +9.0R, 0.8 made +14.8R and never moving +12.0R.
+const BE_AT = { 'XAUUSDT-15m': 0.5, 'XAUUSDT-1h': 0.8, 'BTCUSDT-15m': 1.5, 'BTCUSDT-1h': 0.5 }, FOLLOW_DAYS = 5;
+const beLevel = t => t.entry + t.dir * BE_AT[`${t.sym}-${t.tf}`] * t.risk;
 // Walks the candles after t.seen in order. Returns 'end' (SL or TP2 touched first), 'move' or null, and updates t.
 function follow(t, bars, now) {
   for (const x of bars) {
@@ -229,7 +229,7 @@ function writeState(s) { fs.mkdirSync(path.dirname(STATE), { recursive: true });
         const lesson = r.gap ? `⚠️ LESSON: unfilled price gap ${f(r.gap.bot)}-${f(r.gap.top)} between entry and SL. In a one-year test ${extras.LESSON.withGap}% of these won, the others ${extras.LESSON.without}%. Better to skip.\n` : '';
         await push(`${r.gap ? '⚠️ ' : ''}${side} ${w.name} ${w.tf} ~${f(s.entry)}${size.title}`,
           `${lesson}${size.line}\nSL ${f(s.sl)} | TP1 ${f(s.tp)} | TP2 ${f(s.tp2)}\nFrom YOUR entry: SL ${f(Math.abs(s.entry - s.sl))} away, TP1 ${f(Math.abs(s.tp - s.entry))} away, TP2 ${f(Math.abs(s.tp2 - s.entry))} away${wide}\nPrice now ${f(r.live)} | signal ${mins} min ago (${w.tf})\n${s.reason}${await flowLine(w, s)}` +
-          `${r.htf && r.htf !== s.dir ? `\nAgainst the ${HTF[w.tf]} trend: smaller size or skip.` : ''}${w.note ? '\n' + w.note : ''}\nAt about ${f(beLevel({ ...s, sym: w.sym }))} you get a message to move SL to break-even.\nOnly if price is still near the entry. Practise on demo.`,
+          `${r.htf && r.htf !== s.dir ? `\nAgainst the ${HTF[w.tf]} trend: smaller size or skip.` : ''}${w.note ? '\n' + w.note : ''}\nAt about ${f(beLevel({ ...s, sym: w.sym, tf: w.tf }))} you get a message to move SL to break-even.\nOnly if price is still near the entry. Practise on demo.`,
           [s.dir === 1 ? 'green_circle' : 'red_circle'], 5, id);   // tap opens this market and timeframe
         state.sent[id] = s.t;
         state.open.push({ sym: w.sym, tf: w.tf, src, dir: s.dir, entry: s.entry, sl: s.sl, tp: s.tp, tp2: s.tp2, risk: s.risk, from: now, seen: Math.floor(now / 60) * 60 });
