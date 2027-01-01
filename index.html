@@ -118,6 +118,7 @@
     </div>
     <div class="card"><h2>Structure</h2><div id="structure"></div></div>
     <div class="card"><h2>Backtest (same rules, this history)</h2><div id="tuneNote" class="small"></div><div id="bt"></div></div>
+    <div class="card" id="lessonCard" style="display:none"><h2>Lessons from past trades</h2><div id="lessons"></div></div>
     <div class="card"><h2>Recent signals</h2><div id="trades"></div></div>
     <div class="card small">
       Read-only analysis tool — it never places trades. Without a Capital.com key, prices come from Binance (gold from its XAU/USD contract) and differ a little from Capital.com — use the SL/TP distances.
@@ -128,7 +129,7 @@
 </main>
 
 <script src="analysis.js?v=6"></script>
-<script src="extras.js?v=1"></script>
+<script src="extras.js?v=2"></script>
 <script>
 // ---------- settings ----------
 // Tuned with tuning/tune.js on Binance BTC + ETH history: chosen on the older 60%, checked on the newer 40%.
@@ -489,6 +490,26 @@ function signalOutcome(b, x) {
   return { tps, sl: false };
 }
 
+// ---------- lessons: what the losing trades had in common (a warning only, the signal itself never changes) ----------
+const lessonOn = () => S.sym === extras.LESSON.sym && S.tf === extras.LESSON.tf;
+const lessonGap = x => lessonOn() ? extras.gapInWay(S.ex.fvgs, x) : null;
+function renderLessons(b) {
+  $('lessonCard').style.display = lessonOn() ? '' : 'none';
+  if (!lessonOn()) return;
+  const done = S.res.signals.map(x => ({ x, y: signalOutcome(b, x), g: lessonGap(x) })).filter(r => r.y.tps || r.y.sl);
+  const W = done.filter(r => r.g), N = done.filter(r => !r.g), rate = a => a.length ? Math.round(100 * a.filter(r => r.y.tps).length / a.length) : 0;
+  const line = a => a.length ? `${rate(a)}% won (${a.filter(r => r.y.tps).length} of ${a.length})` : 'none yet';
+  const verdict = W.length < 10 ? 'Too few warned trades here to judge yet.' : rate(W) < rate(N) ? 'The lesson is still holding.' : 'The lesson is NOT holding on this history, so give the warning less weight.';
+  const lost = done.filter(r => !r.y.tps).slice(-5).reverse().map(r => `<li><b>${tstr(r.x.t)} ${r.x.dir === 1 ? 'BUY' : 'SELL'} ${fmt(r.x.entry)}</b>: ${r.g ? `gap in the way (${fmt(r.g.bot)}–${fmt(r.g.top)}). Warned.` : 'no known mistake, a normal loss.'}</li>`).join('');
+  $('lessons').innerHTML = `
+    <div><b>Lesson: a price gap (FVG) in the way.</b></div>
+    <div class="small">When an unfilled gap sits between the entry and the SL, price can be pulled back into it and hit the SL. Signals like this get a ⚠️ warning.</div>
+    <div class="row"><span>With the warning</span><b>${line(W)}</b></div>
+    <div class="row"><span>Without it</span><b>${line(N)}</b></div>
+    <div class="small">${verdict} In the one-year test: ${extras.LESSON.withGap}% against ${extras.LESSON.without}%.</div>
+    <div class="small" style="margin-top:6px">Last losing signals, checked:</div><ul class="plan small">${lost || '<li>None</li>'}</ul>`;
+}
+
 function renderPanel() {
   const res = S.res, bt = S.bt, o = opts(), b = closedBars(), last = b[b.length - 1], A = res.atr;
   const active = res.zones.filter(z => z.endI == null);
@@ -518,6 +539,8 @@ function renderPanel() {
       <div>SL <b>${fmt(open.sl)}</b> · TP1 <b>${fmt(open.tp)}</b> · TP2 <b>${fmt(open.tp2)}</b></div>
       <div class="small">${open.reason} · signal at ${tstr(open.t)} · now ${fmt(last.c)}</div>
       <div class="small">Stop distance ${fmt(open.risk)} · signal candle: ${flowTxt(b[open.i])}</div>`;
+    const lg = lessonGap(open);
+    if (lg) html += `<div class="warn">⚠️ LESSON: unfilled price gap ${fmt(lg.bot)}–${fmt(lg.top)} between the entry and the SL. Signals like this won less often (${extras.LESSON.withGap}% against ${extras.LESSON.without}% in the one-year test). Better to skip.</div>`;
     if (S.htfTrend && S.htfTrend !== d) html += `<div class="warn">⚠️ Against the ${HTF[S.tf]} trend — smaller size or skip.</div>`;
     if (b.length - 1 > open.i) html += `<div class="small">Still running — neither SL nor TP1 has been hit yet.</div>`;
     if (marketClosedAt(S.sym, Date.now())) html += `<div class="warn">Market is closed — this setup is from the last session. At the reopen, only take it if price is still near the entry.</div>`;
@@ -574,7 +597,7 @@ function renderPanel() {
     <div class="small">Last sweep: ${sw ? `${sw.side === 'high' ? 'above a high' : 'below a low'} at ${fmt(sw.level)}, ${tstr(b[sw.i].t)}` : '—'}</div>
     <div class="small">Nearest open FVG: ${gaps.length ? gaps.map(z => `${z.dir === 1 ? '▲' : '▼'} ${fmt(z.bot)}–${fmt(z.top)}`).join(' · ') : '—'}</div>
     <div class="small">${g ? `OTE ${fmt(g.oteBot)}–${fmt(g.oteTop)} · 50% at ${fmt(g.half)} (price is ${last.c > g.half ? 'above: expensive half' : 'below: cheap half'})` : 'OTE: —'}</div>
-    <div class="small">Sweeps, FVG and OTE help you read the chart. They are not tested and do not change the signals.</div>`;
+    <div class="small">Sweeps, FVG and OTE help you read the chart. They do not change the signals.</div>`;
 
   // structure
   const lastPivots = res.pivots.slice(-6).map(p => `${p.label} ${fmt(p.p)}`).join(' → ');
@@ -604,12 +627,14 @@ function renderPanel() {
     <div class="small" style="margin-top:6px">${s.n < 20 ? 'Too few trades to judge yet.' : good ? 'These rules made money on this history (after spread).' : 'These rules did NOT make money here — don\'t trade them live as-is.'}
     1 R = the amount risked on a trade.</div>`;
 
+  renderLessons(b);
+
   // recent signals: every signal (like the phone alerts), not only the ones the one-at-a-time backtest took
   const rows = res.signals.slice(-15).reverse().map(x => {
     const y = signalOutcome(b, x), won = y.tps > 0, pts = y.tps ? Math.abs(x.tp - x.entry) - o.spread : y.sl ? -x.risk - o.spread : null;
     const exit = y.tps === 2 ? 'TP2 ✅' : won ? (y.sl ? 'TP1 ✅, then SL' : 'TP1 ✅') : y.sl ? 'SL ❌' : 'open';
     return `<tr class="sig"><td>${tstr(x.t)}</td><td class="${x.dir === 1 ? 'buy' : 'sell'}">${x.dir === 1 ? 'BUY' : 'SELL'}</td><td>${fmt(x.entry)}</td><td>${exit}</td><td class="${pts == null ? '' : pts > 0 ? 'buy' : 'sell'}">${pts == null ? '—' : (pts > 0 ? '+' : '') + fmt(pts)}</td></tr>
-      <tr class="lv"><td colspan="5"><span class="sell">SL ${fmt(x.sl)}</span> · <span class="buy">TP1 ${fmt(x.tp)}</span> · <span class="buy">TP2 ${fmt(x.tp2)}</span></td></tr>`;
+      <tr class="lv"><td colspan="5">${lessonGap(x) ? '⚠️ gap in the way · ' : ''}<span class="sell">SL ${fmt(x.sl)}</span> · <span class="buy">TP1 ${fmt(x.tp)}</span> · <span class="buy">TP2 ${fmt(x.tp2)}</span></td></tr>`;
   }).join('');
   $('trades').innerHTML = rows ? `<table><tr><th>Candle</th><th>Side</th><th>Entry</th><th>Reached</th><th>Points</th></tr>${rows}</table>
     <div class="small" style="margin-top:6px">Points = result if you close the whole trade at TP1, after spread. "Reached" shows the furthest target hit before the SL. The backtest above takes one trade at a time, so it can count fewer signals.</div>` : '<div class="small">No signals in this history.</div>';
@@ -795,7 +820,7 @@ window.addEventListener('pageshow', refreshIfStale);
 setInterval(refreshIfStale, 20000);
 // Auto-update: browsers keep an old copy of this page for a while. version.txt is checked without cache;
 // if a newer version is online, the page reloads itself with a fresh URL so the new copy is fetched.
-const APP_VERSION = '2027-01-01f';
+const APP_VERSION = '2027-01-01g';
 async function checkVersion() {
   try {
     const r = await fetch('version.txt?' + Date.now(), { cache: 'no-store' });

@@ -6,6 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const PA = require('./analysis.js');
+const extras = require('./extras.js');
 
 // Which charts to watch: 1h was the steadiest for both in the 2026-12-28 backtest; 15m added at the user's request.
 // fresh = how many candles late an alert may still be sent (GitHub's checks can be 1-2 hours apart).
@@ -105,6 +106,10 @@ function latestSignal(w, bars, hbars, now) {
   const later = bars.filter(x => x.t > s.t);
   if (later.some(x => (s.dir === 1 ? x.l <= s.sl || x.h >= s.tp : x.h >= s.sl || x.l <= s.tp))) return info;
   info.sig = s;
+  if (w.sym === extras.LESSON.sym && w.tf === extras.LESSON.tf) {   // lesson from past losses: a warning, the alert is still sent
+    try { info.gap = extras.gapInWay(extras(b, res.pivots, o.swingLen, PA.atrArr(b), PA.TF_SECONDS[w.tf]).fvgs, s); }
+    catch (e) { console.log('lesson check failed: ' + e.message); }
+  }
   return info;
 }
 
@@ -174,8 +179,9 @@ function writeState(s) { fs.mkdirSync(path.dirname(STATE), { recursive: true });
       if (s && state.sent[id] !== s.t) {
         const mins = Math.max(0, Math.round((now - s.t - sec) / 60)), side = s.dir === 1 ? 'BUY' : 'SELL';
         const gold = w.sym === 'XAUUSDT', size = sizeLine(s, MARKETS[w.sym].spread, LOT_UNITS[w.sym]), wide = s.risk > 30 && gold ? '\n⚠️ WIDE STOP' : '';
-        await push(`${side} ${w.name} ${w.tf} ~${f(s.entry)}${size.title}`,
-          `${size.line}\nSL ${f(s.sl)} | TP1 ${f(s.tp)} | TP2 ${f(s.tp2)}\nFrom YOUR entry: SL ${f(Math.abs(s.entry - s.sl))} away, TP1 ${f(Math.abs(s.tp - s.entry))} away, TP2 ${f(Math.abs(s.tp2 - s.entry))} away${wide}\nPrice now ${f(r.live)} | signal ${mins} min ago (${w.tf})\n${s.reason}${await flowLine(w, s)}` +
+        const lesson = r.gap ? `⚠️ LESSON: unfilled price gap ${f(r.gap.bot)}-${f(r.gap.top)} between entry and SL. In a one-year test ${extras.LESSON.withGap}% of these won, the others ${extras.LESSON.without}%. Better to skip.\n` : '';
+        await push(`${r.gap ? '⚠️ ' : ''}${side} ${w.name} ${w.tf} ~${f(s.entry)}${size.title}`,
+          `${lesson}${size.line}\nSL ${f(s.sl)} | TP1 ${f(s.tp)} | TP2 ${f(s.tp2)}\nFrom YOUR entry: SL ${f(Math.abs(s.entry - s.sl))} away, TP1 ${f(Math.abs(s.tp - s.entry))} away, TP2 ${f(Math.abs(s.tp2 - s.entry))} away${wide}\nPrice now ${f(r.live)} | signal ${mins} min ago (${w.tf})\n${s.reason}${await flowLine(w, s)}` +
           `${r.htf && r.htf !== s.dir ? `\nAgainst the ${HTF[w.tf]} trend: smaller size or skip.` : ''}${w.note ? '\n' + w.note : ''}\nOnly if price is still near the entry. Practise on demo.`,
           [s.dir === 1 ? 'green_circle' : 'red_circle'], 5, id);   // tap opens this market and timeframe
         state.sent[id] = s.t;
