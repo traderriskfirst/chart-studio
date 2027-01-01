@@ -114,6 +114,22 @@ function latestSignal(w, bars, hbars, now) {
   return info;
 }
 
+// ---------- 1-day trend (gold: a warning only, the alert is always sent) ----------
+// Share of gold signals won in the one-year test (2026): [with the 1-day trend, against it]. On 15m this held for every way of
+// building the daily candles (6 tried). On 1h it did not (too few trades, and it reversed with other swing settings), so 1h only shows the trend.
+const DAY_TEST = { '15m': [58, 48] };
+async function dayLine(w, s, src, now) {
+  if (w.sym !== 'XAUUSDT') return { against: false, line: '' };
+  try {
+    const days = (await load(w, '1d', 450, src)).filter(x => x.t + 86400 <= now);
+    if (days.length < 60) throw new Error('not enough days');
+    const t = PA.analyze(days, { swingLen: grab(w.preset)[w.tf].swingLen, impulse: 1.3, rr: 1, spread: 0 }, null, '1d').trend, r = DAY_TEST[w.tf];
+    const name = t === 1 ? 'UP' : t === -1 ? 'DOWN' : 'unclear';
+    if (!t || t === s.dir || !r) return { against: false, line: `\n1-day trend: ${name}${t === s.dir ? ', same way as this signal' : ''}` };
+    return { against: true, line: `⚠️ AGAINST THE 1-DAY TREND (${name}): better to skip this one. In a one-year test ${r[1]}% of these won and they lost money overall. With the trend, ${r[0]}% won.\n` };
+  } catch (e) { console.log('1-day trend check failed: ' + e.message); return { against: false, line: '\n1-day trend: could not be checked' }; }
+}
+
 // ---------- buyers and sellers inside the signal candle (information only, never blocks an alert) ----------
 async function flowLine(w, s) {
   if (w.sym !== 'XAUUSDT') return '';
@@ -227,8 +243,9 @@ function writeState(s) { fs.mkdirSync(path.dirname(STATE), { recursive: true });
         const mins = Math.max(0, Math.round((now - s.t - sec) / 60)), side = s.dir === 1 ? 'BUY' : 'SELL';
         const gold = w.sym === 'XAUUSDT', size = sizeLine(s, MARKETS[w.sym].spread, LOT_UNITS[w.sym]), wide = s.risk > 30 && gold ? '\n⚠️ WIDE STOP' : '';
         const lesson = r.gap ? `⚠️ LESSON: unfilled price gap ${f(r.gap.bot)}-${f(r.gap.top)} between entry and SL. In a one-year test ${extras.LESSON.withGap}% of these won, the others ${extras.LESSON.without}%. Better to skip.\n` : '';
-        await push(`${r.gap ? '⚠️ ' : ''}${side} ${w.name} ${w.tf} ~${f(s.entry)}${size.title}`,
-          `${lesson}${size.line}\nSL ${f(s.sl)} | TP1 ${f(s.tp)} | TP2 ${f(s.tp2)}\nFrom YOUR entry: SL ${f(Math.abs(s.entry - s.sl))} away, TP1 ${f(Math.abs(s.tp - s.entry))} away, TP2 ${f(Math.abs(s.tp2 - s.entry))} away${wide}\nPrice now ${f(r.live)} | signal ${mins} min ago (${w.tf})\n${s.reason}${await flowLine(w, s)}` +
+        const day = await dayLine(w, s, src, now);
+        await push(`${r.gap || day.against ? '⚠️ ' : ''}${side} ${w.name} ${w.tf} ~${f(s.entry)}${size.title}`,
+          `${day.against ? day.line : ''}${lesson}${size.line}\nSL ${f(s.sl)} | TP1 ${f(s.tp)} | TP2 ${f(s.tp2)}\nFrom YOUR entry: SL ${f(Math.abs(s.entry - s.sl))} away, TP1 ${f(Math.abs(s.tp - s.entry))} away, TP2 ${f(Math.abs(s.tp2 - s.entry))} away${wide}\nPrice now ${f(r.live)} | signal ${mins} min ago (${w.tf})\n${s.reason}${day.against ? '' : day.line}${await flowLine(w, s)}` +
           `${r.htf && r.htf !== s.dir ? `\nAgainst the ${HTF[w.tf]} trend: smaller size or skip.` : ''}${w.note ? '\n' + w.note : ''}\nAt about ${f(beLevel({ ...s, sym: w.sym, tf: w.tf }))} you get a message to move SL to break-even.\nOnly if price is still near the entry. Practise on demo.`,
           [s.dir === 1 ? 'green_circle' : 'red_circle'], 5, id);   // tap opens this market and timeframe
         state.sent[id] = s.t;
