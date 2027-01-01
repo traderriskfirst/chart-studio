@@ -777,13 +777,29 @@ function connectCapWS() {
 function connectWS() {
   if (useCapital(S.sym)) return connectCapWS();
   // Binance futures market streams moved to /market/ws (the old /ws path connects but stays silent).
-  const wsBase = MARKETS[S.sym].futures ? 'wss://fstream.binance.com/market/ws' : 'wss://stream.binance.com:9443/ws';
-  const ws = new WebSocket(`${wsBase}/${S.sym.toLowerCase()}@kline_${S.tf}`);
+  const wsBase = MARKETS[S.sym].futures ? 'wss://fstream.binance.com/market/stream' : 'wss://stream.binance.com:9443/stream';
+  // kline = the official candle, about every 2 s; aggTrade = every trade in between, so the live candle keeps moving
+  const ws = new WebSocket(`${wsBase}?streams=${S.sym.toLowerCase()}@kline_${S.tf}/${S.sym.toLowerCase()}@aggTrade`);
+  let paint = 0;
   S.ws = ws;
   ws.onopen = () => setStatus('Live · Binance', true);
   ws.onmessage = e => {
-    const k = JSON.parse(e.data).k;
-    if (marketClosedAt(S.sym, k.t)) return;   // gold contract ticking while the real market is shut
+    const d = JSON.parse(e.data).data;
+    if (S.ws !== ws || !d) return;
+    if (d.e === 'aggTrade') {
+      const last = S.bars[S.bars.length - 1], p = +d.p, t = d.T / 1000 + TZ;
+      if (!last || last.closed || !(p > 0) || t < last.t || t >= last.t + PA.TF_SECONDS[S.tf] || marketClosedAt(S.sym, d.T)) return;
+      last.h = Math.max(last.h, p); last.l = Math.min(last.l, p); last.c = p;
+      paint = paint || requestAnimationFrame(() => {
+        paint = 0; if (S.ws !== ws) return;
+        const b = S.bars[S.bars.length - 1];
+        series.update({ time: b.t, open: b.o, high: b.h, low: b.l, close: b.c });
+        setStatus(`Live · Binance · ${fmt(b.c)} · ${new Date().toLocaleTimeString('en-GB')}`, true);
+      });
+      return;
+    }
+    const k = d.k;
+    if (!k || marketClosedAt(S.sym, k.t)) return;   // gold contract ticking while the real market is shut
     const bar = { t: k.t / 1000 + TZ, o: +k.o, h: +k.h, l: +k.l, c: +k.c, v: +k.v, tb: +k.V, closed: k.x };
     const bars = S.bars, last = bars[bars.length - 1];
     if (last && last.t === bar.t) bars[bars.length - 1] = bar;
@@ -820,7 +836,7 @@ window.addEventListener('pageshow', refreshIfStale);
 setInterval(refreshIfStale, 20000);
 // Auto-update: browsers keep an old copy of this page for a while. version.txt is checked without cache;
 // if a newer version is online, the page reloads itself with a fresh URL so the new copy is fetched.
-const APP_VERSION = '2027-01-01g';
+const APP_VERSION = '2027-01-02h';
 async function checkVersion() {
   try {
     const r = await fetch('version.txt?' + Date.now(), { cache: 'no-store' });
