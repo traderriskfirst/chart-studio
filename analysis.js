@@ -1,7 +1,7 @@
 // Price-action rules shared by the chart page (browser) and the tuning script (Node).
 // Swings, break of structure (BOS/CHoCH), supply & demand zones, signals and a backtest.
 (function (root) {
-  const TF_SECONDS = { '5m': 300, '15m': 900, '1h': 3600, '4h': 14400, '1d': 86400 };
+  const TF_SECONDS = { '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '4h': 14400, '1d': 86400, '1w': 604800 };
 
   function atrArr(b, n = 14) {
     const a = []; let prev = null;

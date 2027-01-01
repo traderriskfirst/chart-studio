@@ -22,13 +22,18 @@
   .dot.live { background:var(--green); }
   main { flex:1; display:flex; min-height:0; }
   #chartWrap { position:relative; flex:1; min-width:0; }
-  #chart { position:absolute; inset:0; }
-  #overlay { position:absolute; inset:0; pointer-events:none; z-index:5; }
+  #chart, #overlay { position:absolute; inset:0 0 46px; }
+  #overlay { pointer-events:none; z-index:5; }
+  #tfbar { position:absolute; left:0; right:0; bottom:0; height:46px; display:grid; grid-template-columns:repeat(6,1fr); border-top:1px solid var(--line); background:var(--panel); z-index:7; }
+  #tfbar button { border:0; border-right:1px solid var(--line); border-radius:0; background:none; padding:2px; font-size:12px; line-height:1.35; color:var(--text); font-variant-numeric:tabular-nums; white-space:nowrap; }
+  #tfbar button[aria-pressed=true] { background:#22324d; box-shadow:inset 0 2px 0 var(--blue); }
+  #tfbar button:focus-visible { outline:2px solid var(--blue); outline-offset:-2px; }
+  #tfbar .left { display:block; color:var(--dim); } #tfbar .left.soon { color:var(--amber); font-weight:600; }
   #layers { position:absolute; left:6px; top:6px; right:80px; z-index:5; display:flex; flex-wrap:wrap; gap:4px; pointer-events:none; }
   #layers button { pointer-events:auto; font-size:11px; padding:3px 7px; background:rgba(22,26,33,.85); color:var(--dim); }
   #layers button.on { color:var(--text); border-color:var(--blue); }
   #htfBadge { width:100%; font-size:12px; font-weight:600; text-shadow:0 0 4px #000, 0 0 4px #000; }
-  #loading { position:absolute; inset:0; z-index:6; display:flex; align-items:center; justify-content:center; text-align:center; padding:20px; color:var(--dim); background:rgba(15,17,21,.85); font-size:15px; }
+  #loading { position:absolute; inset:0 0 46px; z-index:6; display:flex; align-items:center; justify-content:center; text-align:center; padding:20px; color:var(--dim); background:rgba(15,17,21,.85); font-size:15px; }
   aside { width:360px; overflow-y:auto; border-left:1px solid var(--line); background:var(--panel); padding:10px; display:flex; flex-direction:column; gap:10px; }
   .card { border:1px solid var(--line); border-radius:8px; padding:10px; background:#12151b; }
   .card h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:0 0 6px; }
@@ -75,7 +80,7 @@
     </select></label>
   <label>Timeframe
     <select id="tf">
-      <option>5m</option><option>15m</option><option>1h</option><option>4h</option>
+      <option>5m</option><option>15m</option><option>30m</option><option>1h</option><option>4h</option><option value="1d">1 day</option>
     </select></label>
   <label title="Bars on each side needed to confirm a swing high/low">Swing <input id="swing" type="number" min="2" max="10" value="3"></label>
   <label title="A candle body bigger than this × ATR counts as an impulse (creates a zone)">Impulse×ATR <input id="impulse" type="number" step="0.1" min="0.5" value="1.3"></label>
@@ -91,7 +96,7 @@
   <span id="status"><span class="dot" id="dot"></span><span id="statusText">Loading…</span></span>
 </header>
 <main>
-  <div id="chartWrap"><div id="chart"></div><canvas id="overlay"></canvas><div id="layers"></div><div id="loading">Loading prices…</div></div>
+  <div id="chartWrap"><div id="chart"></div><canvas id="overlay"></canvas><div id="layers"></div><div id="loading">Loading prices…</div><div id="tfbar"></div></div>
   <aside>
     <div class="card" id="capCard" style="display:none">
       <h2>Capital.com prices</h2>
@@ -128,7 +133,7 @@
   </aside>
 </main>
 
-<script src="analysis.js?v=6"></script>
+<script src="analysis.js?v=7"></script>
 <script src="extras.js?v=2"></script>
 <script>
 // ---------- settings ----------
@@ -138,10 +143,14 @@ const TUNED = {
            note: '5m: weak — lost money on BTC in the older data (PF 0.93). Small edge at best; the spread hurts most here. Not recommended.' },
   '15m': { swingLen: 3, impulse: 1.3, rr: 3, useZones: true, useBreakout: true, htfFilter: false,
            note: '15m: on a full year of Bitcoin only break-even (368 trades, 28% won at 3R, PF 1.02), with up to 13 losses in a row. Practise only.' },
+  '30m': { swingLen: 3, impulse: 1.3, rr: 2, useZones: false, useBreakout: false, htfFilter: true,
+           note: '30m is for reading only, so its signals are off. In a one-year test the best settings stopped working on the newest months (Bitcoin about break-even, Ethereum lost).' },
   '1h':  { swingLen: 5, impulse: 1.3, rr: 1, useZones: false, useBreakout: true, htfFilter: true,
            note: '1h: on a full year of Bitcoin 52 trades, 62% won, PF 1.45. About 1 signal every 5-6 days.' },
   '4h':  { swingLen: 2, impulse: 1.3, rr: 2, useZones: false, useBreakout: true, htfFilter: false,
            note: '4h tuned: most consistent (PF 1.29–1.74 on both markets, old and new data), but only ~1 signal every 10+ days.' },
+  '1d':  { swingLen: 3, impulse: 1.3, rr: 1.5, useZones: false, useBreakout: false, htfFilter: false,
+           note: '1 day is for reading the big direction, so its signals are off. It gives only 3-5 trades a year, too few to trust, and the best Bitcoin settings lost money on the newer years.' },
 };
 const MARKETS = {
   BTCUSDT:  { spread: 50,  dp: 0 },
@@ -149,8 +158,8 @@ const MARKETS = {
   ETHUSDT:  { spread: 3,   dp: 2 },
   US100:    { spread: 1.8, dp: 1, capitalOnly: true },
 };
-const HISTORY = { '5m': 3000, '15m': 3000, '1h': 3000, '4h': 2000 };
-const HTF = { '5m': '1h', '15m': '4h', '1h': '4h', '4h': '1d' };
+const HISTORY = { '5m': 3000, '15m': 3000, '30m': 3000, '1h': 3000, '4h': 2000, '1d': 1500 };
+const HTF = { '5m': '1h', '15m': '4h', '30m': '4h', '1h': '4h', '4h': '1d', '1d': '1w' };
 const TZ = -new Date().getTimezoneOffset() * 60;   // show candles in local time
 const $ = id => document.getElementById(id);
 
@@ -177,10 +186,14 @@ const TUNED_GOLD = {
            note: 'Gold 5m, tested on a full year: 951 trades, 34% won at 2R, PF 0.95. It LOST money. Not recommended: use 15m or 1h.' },
   '15m': { swingLen: 3, impulse: 1, rr: 1, useZones: true, useBreakout: true, htfFilter: true, stopCapAtr: 2.5,
            note: 'Gold 15m, tested on a full year: 325 trades, 54% won, PF 1.08. A small edge: expect almost half the trades to lose. Stops are limited to 2.5 ATR; only trades with the 4h trend.' },
+  '30m': { swingLen: 3, impulse: 1.3, rr: 2, useZones: false, useBreakout: false, htfFilter: true,
+           note: 'Gold 30m is for reading only, so its signals are off. In a one-year test the best settings all lost money on the newest months. Take signals from 15m or 1h.' },
   '1h':  { swingLen: 5, impulse: 1.3, rr: 2, useZones: false, useBreakout: true, htfFilter: false,
            note: 'Gold 1h, tested on a full year: only 49 trades, 43% won at 2R, PF 1.47. About 1 signal a week. Stops are wide (often 40-80 points), so use a much smaller size.' },
   '4h':  { swingLen: 2, impulse: 1.3, rr: 1, useZones: false, useBreakout: true, htfFilter: true,
            note: 'Gold 4h tuned: PF 1.68, 63% win rate over a year (PF 1.78 older, 1.97 newer), but only ~2 signals a month.' },
+  '1d':  { swingLen: 3, impulse: 1.3, rr: 1, useZones: false, useBreakout: false, htfFilter: false,
+           note: 'Gold 1 day is for reading the big direction, so its signals are off: it gives only about 4 trades a year. In the one-year test, 15m and 1h signals that went with the 1-day trend won more often.' },
 };
 // US Tech 100: tuned on Capital.com's own US100 history (spread 1.8), older 60% / newer 40%.
 const TUNED_US100 = {
@@ -188,10 +201,14 @@ const TUNED_US100 = {
            note: 'US100 5m: weak — lost a little on the older data (PF 0.96), made money on the newer (PF 1.45), only 15 days of history. Not recommended.' },
   '15m': { swingLen: 5, impulse: 1.3, rr: 2, useZones: true, useBreakout: true, htfFilter: false,
            note: 'US100 15m tuned: PF 1.45 over 44 days (PF 1.75 older, 1.18 newer), 42% win rate at 2R. About 1 signal every 2 days; small sample.' },
+  '30m': { swingLen: 3, impulse: 1.3, rr: 2, useZones: false, useBreakout: false, htfFilter: true,
+           note: 'US100 30m is for reading only, so its signals are off: this chart has not been tested for US100.' },
   '1h':  { swingLen: 3, impulse: 1.3, rr: 1.5, useZones: true, useBreakout: true, htfFilter: false,
            note: 'US100 1h tuned: PF 1.15 over 6 months (PF 1.13 older, 1.17 newer), 55 trades — the most tested, but a small edge.' },
   '4h':  { swingLen: 3, impulse: 1.3, rr: 2, useZones: false, useBreakout: true, htfFilter: true,
            note: 'US100 4h tuned: PF 1.45 over 15 months (PF 1.42 older, 1.49 newer), but only 19 trades — about 1 a month.' },
+  '1d':  { swingLen: 3, impulse: 1.3, rr: 1.5, useZones: false, useBreakout: false, htfFilter: false,
+           note: 'US100 1 day is for reading the big direction, so its signals are off: this chart has not been tested for US100.' },
 };
 function applyPreset() {
   const sym = $('sym').value;
@@ -201,7 +218,7 @@ function applyPreset() {
   $('tuneNote').textContent = p.note;
 }
 const fmt = p => p == null ? '—' : p.toLocaleString('en-US', { minimumFractionDigits: MARKETS[S.sym].dp, maximumFractionDigits: MARKETS[S.sym].dp });
-const tstr = t => { const d = new Date((t - TZ) * 1000); return d.toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
+const tstr = t => { const d = new Date((t - TZ) * 1000); if (S.tf === '1d') return d.toLocaleDateString('en-GB', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }); return d.toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
 
 // ---------- data ----------
 // Real gold (and so Capital.com) trades Sun 18:00 – Fri 17:00 New York time, with a daily break 17:00–18:00.
@@ -225,13 +242,14 @@ function marketClosedAt(sym, ms) {
 // Docs: open-api.capital.com. Session = POST /session -> CST + X-SECURITY-TOKEN headers (valid while used; 10 min idle).
 const CAP = { base: 'https://demo-api-capital.backend-capital.com/api/v1', stream: 'wss://api-streaming-capital.backend-capital.com/connect', on: false, cst: null, sec: null };
 const CAP_EPIC = { BTCUSDT: 'BTCUSD', XAUUSDT: 'GOLD', ETHUSDT: 'ETHUSD', US100: 'US100' };
-const CAP_RES = { '5m': 'MINUTE_5', '15m': 'MINUTE_15', '1h': 'HOUR', '4h': 'HOUR_4', '1d': 'DAY' };
+const CAP_RES = { '5m': 'MINUTE_5', '15m': 'MINUTE_15', '30m': 'MINUTE_30', '1h': 'HOUR', '4h': 'HOUR_4', '1d': 'DAY', '1w': 'WEEK' };
 function capCreds() {
   try { return JSON.parse(localStorage.getItem('capCreds') || sessionStorage.getItem('capCreds') || 'null'); } catch (e) { return null; }
 }
-async function capLogin(c) {
+async function capLogin(c, retry = true) {
   const r = await fetch(CAP.base + '/session', { method: 'POST', headers: { 'X-CAP-API-KEY': c.key, 'Content-Type': 'application/json' },
     body: JSON.stringify({ identifier: c.id, password: c.pw, encryptedPassword: false }) });
+  if (r.status === 429 && retry) { await new Promise(w => setTimeout(w, 2500)); return capLogin(c, false); }   // one login a second allowed; a quick reload hits that
   if (!r.ok) { let code = ''; try { code = (await r.json()).errorCode || ''; } catch (e) {} throw new Error(`Capital.com login failed (${r.status}${code ? ' ' + code : ''})`); }
   CAP.cst = r.headers.get('CST'); CAP.sec = r.headers.get('X-SECURITY-TOKEN'); CAP.on = true;
 }
@@ -319,7 +337,7 @@ const openFvgs = (dir, n) => { const last = closedBars().slice(-1)[0].c;
 
 function drawOverlay() {
   const wrap = $('chartWrap'), dpr = window.devicePixelRatio || 1;
-  const W = wrap.clientWidth, H = wrap.clientHeight;
+  const W = wrap.clientWidth, H = $('chart').clientHeight;
   if (canvas.width !== W * dpr || canvas.height !== H * dpr) { canvas.width = W * dpr; canvas.height = H * dpr; canvas.style.width = W + 'px'; canvas.style.height = H + 'px'; }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
@@ -328,7 +346,7 @@ function drawOverlay() {
   const plotW = W - chart.priceScale('right').width();
   const x = i => { const c = ts.timeToCoordinate(b[Math.min(i, b.length - 1)].t); return c == null ? null : c; };
   const y = p => series.priceToCoordinate(p);
-  ctx.save(); ctx.beginPath(); ctx.rect(0, 0, plotW, H); ctx.clip();
+  ctx.save(); ctx.beginPath(); ctx.rect(0, 0, plotW, H - ts.height()); ctx.clip();
 
   // supply & demand zones
   if (SHOW.zones) for (const z of visibleZones()) {
@@ -394,7 +412,74 @@ function visibleZones() {
   const recentDead = res.zones.filter(z => z.endI != null && z.endI > n - 120).slice(-6);
   return [...recentDead, ...pick('demand'), ...pick('supply')];
 }
-(function loop() { drawOverlay(); requestAnimationFrame(loop); })();
+// ---------- time left in each candle, and the trend of every timeframe ----------
+// Candles start on the UTC clock (4h: 00, 04, 08…; 1 day: 00:00 UTC), on both Binance and Capital.com.
+const TFS = ['5m', '15m', '30m', '1h', '4h', '1d'], TR = {};
+let trBusy = false, trWait = 0;
+function timeLeft(tf) {
+  const sec = PA.TF_SECONDS[tf], s = sec - Math.floor(Date.now() / 1000) % sec, two = x => String(x).padStart(2, '0');
+  return { s, txt: (s >= 3600 ? Math.floor(s / 3600) + ':' : '') + two(Math.floor(s % 3600 / 60)) + ':' + two(s % 60) };
+}
+// under the price label, like TradingView
+function drawCountdown() {
+  const last = S.bars[S.bars.length - 1]; if (!S.res || !last || marketShut()) return;
+  const y = series.priceToCoordinate(last.c), w = chart.priceScale('right').width(), W = $('chartWrap').clientWidth;
+  if (y == null || !w) return;
+  ctx.fillStyle = last.c >= last.o ? '#26a69a' : '#ef5350'; ctx.fillRect(W - w, y + 9, w, 15);
+  ctx.fillStyle = last.c >= last.o ? '#06231f' : '#fff'; ctx.font = '600 11px system-ui'; ctx.textAlign = 'center';
+  ctx.fillText(timeLeft(S.tf).txt, W - w / 2, y + 20.5); ctx.textAlign = 'left';
+}
+let shutAt = 0, shutSym = '', shutIs = false;   // checked once a second: the time zone maths is slow for every frame
+function marketShut() {
+  const s = Math.floor(Date.now() / 1000);
+  if (s !== shutAt || S.sym !== shutSym) { shutAt = s; shutSym = S.sym; shutIs = marketClosedAt(S.sym, Date.now()); }
+  return shutIs;
+}
+const trId = () => [S.sym, useCapital(S.sym), opts().swingLen].join();
+// Same swing setting as the open chart, so the arrows always agree with the trends shown on it.
+function chartTrend(tf) {
+  if (!S.res) return null;
+  if (tf === S.tf) return S.res.trend;
+  if (tf === HTF[S.tf]) return S.htfTrend;
+  return TR[tf] && TR[tf].id === trId() ? TR[tf].trend : null;
+}
+// One timeframe per second at most; each is read again after its own candle closes.
+async function refreshTrends() {
+  if (trBusy || !S.res || document.hidden || Date.now() < trWait) return;
+  const id = trId(), sym = S.sym, slot = k => Math.floor((Date.now() / 1000 - 8) / PA.TF_SECONDS[k]);
+  const tf = TFS.find(k => k !== S.tf && k !== HTF[S.tf] && (!TR[k] || TR[k].id !== id || (!marketShut() && TR[k].slot !== slot(k))));
+  if (!tf) return;
+  trBusy = true;
+  try {
+    const at = slot(tf), b = (await fetchKlines(sym, tf, 1000)).filter(x => x.closed);
+    if (id !== trId()) return;
+    TR[tf] = { id, slot: at, trend: PA.analyze(b, Object.assign(opts(), { useBreakout: false, useZones: false, useChoch: false, htfFilter: false }), null, tf).trend };
+    if (tf === '1d' && S.res) renderPanel();   // the 1-day warning in the idea box
+  } catch (e) { trWait = Date.now() + 60e3; } finally { trBusy = false; }
+}
+for (const k of TFS) {
+  const btn = document.createElement('button'), top = document.createElement('span'), left = document.createElement('span');
+  btn.dataset.tf = k; left.className = 'left'; btn.append(top, left);
+  btn.onclick = () => { if ($('tf').value !== k) { $('tf').value = k; $('tf').onchange(); paintTfBar(); } };
+  $('tfbar').appendChild(btn);
+}
+function paintTfBar() {
+  for (const btn of $('tfbar').children) {
+    const k = btn.dataset.tf, t = chartTrend(k), c = timeLeft(k), shut = marketShut(), name = k === '1d' ? '1D' : k;
+    btn.children[0].innerHTML = `<b>${name}</b> ${t === 1 ? '<span class="buy">▲</span>' : t === -1 ? '<span class="sell">▼</span>' : '<span class="small">·</span>'}`;
+    btn.children[1].textContent = shut ? 'closed' : c.txt;
+    btn.children[1].className = 'left' + (!shut && c.s <= 60 ? ' soon' : '');
+    btn.setAttribute('aria-pressed', k === $('tf').value);
+    btn.title = `${name}: trend ${t === 1 ? 'up' : t === -1 ? 'down' : 'not clear yet'}. ${shut ? 'Market closed.' : 'Candle closes in ' + c.txt + '.'} Tap to open this chart.`;
+  }
+}
+// Gold only, from the one-year test (2026): signals with and against the 1-day trend.
+const DAY_TEST = { '15m': [57, 49], '1h': [53, 32] };
+function dayWarning(dir) {
+  const r = S.sym === 'XAUUSDT' && DAY_TEST[S.tf], t = r && chartTrend('1d');
+  return t && t !== dir ? `<div class="warn">⚠️ Against the 1-day trend. In the one-year test, gold ${S.tf} signals like this won ${r[1]}%, against ${r[0]}% for those with it. Smaller size or skip.</div>` : '';
+}
+(function loop() { drawOverlay(); drawCountdown(); requestAnimationFrame(loop); })();
 
 const closedBars = () => S.bars.filter(x => x.closed);
 
@@ -542,8 +627,20 @@ function renderPanel() {
     const lg = lessonGap(open);
     if (lg) html += `<div class="warn">⚠️ LESSON: unfilled price gap ${fmt(lg.bot)}–${fmt(lg.top)} between the entry and the SL. Signals like this won less often (${extras.LESSON.withGap}% against ${extras.LESSON.without}% in the one-year test). Better to skip.</div>`;
     if (S.htfTrend && S.htfTrend !== d) html += `<div class="warn">⚠️ Against the ${HTF[S.tf]} trend — smaller size or skip.</div>`;
+    html += dayWarning(d);
     if (b.length - 1 > open.i) html += `<div class="small">Still running — neither SL nor TP1 has been hit yet.</div>`;
     if (marketClosedAt(S.sym, Date.now())) html += `<div class="warn">Market is closed — this setup is from the last session. At the reopen, only take it if price is still near the entry.</div>`;
+  } else if (!o.useZones && !o.useBreakout && !o.useChoch) {   // 30m and 1 day: direction only
+    const H = res.lastH, Lo = res.lastL;
+    html += `<div class="big wait">📖 Reading chart</div>
+      <div>${S.tf === '1d' ? '1-day' : S.tf} trend: <b>${trendTxt(res.trend)}</b> · price ${fmt(last.c)}</div>
+      <ul class="plan">
+        ${H && !H.broken ? `<li>A close above <b>${fmt(H.p)}</b> ${res.trend === 1 ? 'keeps the trend up' : 'turns the trend up'}.</li>` : ''}
+        ${Lo && !Lo.broken ? `<li>A close below <b>${fmt(Lo.p)}</b> ${res.trend === -1 ? 'keeps the trend down' : 'turns the trend down'}.</li>` : ''}
+        ${above ? `<li>Sellers' area above: <b>${fmt(above.bot)}–${fmt(above.top)}</b></li>` : ''}
+        ${below ? `<li>Buyers' area below: <b>${fmt(below.bot)}–${fmt(below.top)}</b></li>` : ''}
+      </ul>
+      <div class="small">Use this chart for the direction. BUY and SELL signals are off here; take them from 15m or 1h.</div>`;
   } else {
     html += `<div class="big wait">⏳ WAIT</div><div class="small">No setup on the last closed candle (${tstr(last.t)}). Price ${fmt(last.c)}.</div>`;
     if (lastOutcome) html += `<div class="small">${lastOutcome}</div>`;
@@ -614,7 +711,7 @@ function renderPanel() {
   // backtest
   const s = bt.stats, days = ((b[b.length - 1].t - b[0].t) / 86400).toFixed(1);
   const good = s.n >= 20 && s.pf > 1.2;
-  $('bt').innerHTML = `
+  $('bt').innerHTML = !o.useZones && !o.useBreakout && !o.useChoch ? '<div class="small">Signals are off on this chart, so there is nothing to count.</div>' : `
     <div class="small">${s.n} trades over ${days} days of ${S.tf} candles · spread ${o.spread} charged per trade · TP ${o.rr}R</div>
     <div class="stats" style="margin-top:6px">
       <div>Win rate <span>${(s.winRate * 100).toFixed(0)}%</span></div>
@@ -691,6 +788,7 @@ async function load() {
   $('loading').style.display = 'flex';
   $('idea').innerHTML = '<div class="small">Loading ' + $('sym').selectedOptions[0].text + '…</div>';
   series.applyOptions({ priceFormat: { type: 'price', precision: MARKETS[S.sym].dp || 2, minMove: MARKETS[S.sym].dp ? 0.01 : 1 } });
+  chart.applyOptions({ timeScale: { timeVisible: S.tf !== '1d' } });
   try {
     const [bars] = await Promise.all([fetchKlines(S.sym, S.tf, HISTORY[S.tf]), loadHtf()]);
     if (token !== S.loadToken) return;
@@ -823,6 +921,8 @@ $('sym').onchange = () => {
 function missedCandles() {
   const b = S.bars; if (!b.length) return false;
   if (marketClosedAt(S.sym, Date.now())) return false;   // gold closed: no new candles are expected
+  const sec = PA.TF_SECONDS[S.tf];
+  if (!useCapital(S.sym) && marketClosedAt(S.sym, Math.floor(Date.now() / 1000 / sec) * sec * 1000)) return false;   // this candle began while closed, so Binance's copy of it is dropped
   const nowT = Date.now() / 1000 + TZ;
   return nowT - b[b.length - 1].t >= PA.TF_SECONDS[S.tf] + 5;   // the newest candle should have closed already
 }
@@ -834,9 +934,10 @@ document.addEventListener('visibilitychange', refreshIfStale);
 window.addEventListener('focus', refreshIfStale);
 window.addEventListener('pageshow', refreshIfStale);
 setInterval(refreshIfStale, 20000);
+setInterval(() => { paintTfBar(); refreshTrends(); }, 1000);
 // Auto-update: browsers keep an old copy of this page for a while. version.txt is checked without cache;
 // if a newer version is online, the page reloads itself with a fresh URL so the new copy is fetched.
-const APP_VERSION = '2027-01-02h';
+const APP_VERSION = '2027-01-02i';
 async function checkVersion() {
   try {
     const r = await fetch('version.txt?' + Date.now(), { cache: 'no-store' });
